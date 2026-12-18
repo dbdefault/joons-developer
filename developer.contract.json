@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "args": ["serve"],
+  "contracts": [
+    {
+      "tool": "developer.info",
+      "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": ["product", "revision", "os", "arch", "sample_present"],
+        "properties": {
+          "product": {"const":"JOONS 3.0"},
+          "revision": {"pattern":"^[0-9]{6}$","type":"string"},
+          "os": {"type":"string"},
+          "arch": {"type":"string"},
+          "sample_present": {"const":true}
+        }
+      }
+    },
+    {
+      "tool": "developer.check",
+      "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok","code"],
+        "properties": {"ok":{"const":true},"code":{"const":"OK"}}
+      }
+    }
+  ]
+}

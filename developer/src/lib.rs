@@ -19,8 +19,10 @@ const DEFAULT: &str = include_str!("../../contract.json");
 struct Contract {
     tool: String,
     arguments: Map<String, Value>,
-    schema: Value,
-    expected: Value,
+    schema: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    expected: Option<Value>,
+    output_schema: Option<Value>,
 }
 
 fn sample() -> std::io::Result<PathBuf> {
@@ -33,12 +35,93 @@ pub fn info() -> Value {
 }
 type Stage = &'static str;
 
-async fn probe(path: &Path, c: &Contract) -> Result<(), Stage> {
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Suite {
+    schema_version: u32,
+    #[serde(default)]
+    args: Vec<String>,
+    contracts: Vec<Contract>,
+}
+fn validator(schema: &Value) -> Result<jsonschema::Validator, Stage> {
+    jsonschema::options()
+        .should_validate_formats(true)
+        .build(schema)
+        .map_err(|_| "INVALID_CONTRACT")
+}
+impl Suite {
+    fn parse(bytes: &[u8]) -> Result<Self, Stage> {
+        let v: Value = serde_json::from_slice(bytes).map_err(|_| "INVALID_CONTRACT")?;
+        let suite: Self = if v.get("contracts").is_some() {
+            serde_json::from_value(v).map_err(|_| "INVALID_CONTRACT")?
+        } else {
+            Self {
+                schema_version: 1,
+                args: vec![],
+                contracts: vec![serde_json::from_value(v).map_err(|_| "INVALID_CONTRACT")?],
+            }
+        };
+        let mut ids = std::collections::HashSet::new();
+        if suite.schema_version != 1
+            || suite.contracts.is_empty()
+            || suite.contracts.iter().any(|c| {
+                c.tool.is_empty()
+                    || !ids.insert(&c.tool)
+                    || c.expected.is_some() == c.output_schema.is_some()
+            })
+        {
+            return Err("INVALID_CONTRACT");
+        }
+        Ok(suite)
+    }
+    fn bind(&mut self, module: &Value) -> Result<(), Stage> {
+        let schema = serde_json::from_str(include_str!("../module.schema.json")).unwrap();
+        if !validator(&schema)?.is_valid(module) {
+            return Err("INVALID_MANIFEST");
+        }
+        let ids: std::collections::HashSet<_> = module["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        let args: Vec<String> = serde_json::from_value(module["args"].clone()).unwrap();
+        if ids.len() != module["tools"].as_array().unwrap().len()
+            || ids.len() != self.contracts.len()
+            || self
+                .contracts
+                .iter()
+                .any(|c| !ids.contains(c.tool.as_str()))
+            || (!self.args.is_empty() && self.args != args)
+        {
+            return Err("MANIFEST_MISMATCH");
+        }
+        self.args = args;
+        Ok(())
+    }
+}
+async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> {
     if !path.is_file() {
         return Err("SERVER_MISSING");
     }
     let mut cmd = Command::new(path);
     cmd.env_clear().stderr(Stdio::null()).kill_on_drop(true);
+    cmd.args(&suite.args);
+    for key in env {
+        if !matches!(
+            key.as_str(),
+            "PATH" | "HOME" | "USERPROFILE" | "SSH_AUTH_SOCK" | "XDG_CONFIG_HOME" | "APPDATA"
+        ) {
+            return Err("ENV_NOT_ALLOWED");
+        }
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
         cmd.env("SystemRoot", root);
@@ -52,27 +135,58 @@ async fn probe(path: &Path, c: &Contract) -> Result<(), Stage> {
     let client = ().serve(io).await.map_err(|_| "INITIALIZE_FAILED")?;
     let status = async {
         let tools = client.list_all_tools().await.map_err(|_| "LIST_FAILED")?;
-        let entry = tools
-            .iter()
-            .find(|t| t.name.as_ref() == c.tool)
-            .ok_or("TOOL_MISSING")?;
-        if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
-            return Err("READ_ONLY_HINT_REQUIRED");
+        if tools.len() != suite.contracts.len() {
+            return Err("CATALOG_CHANGED");
         }
-        if c.schema.as_object() != Some(entry.input_schema.as_ref()) {
-            return Err("SCHEMA_CHANGED");
+        let mut validators = Vec::new();
+        for c in &suite.contracts {
+            let entry = tools
+                .iter()
+                .find(|t| t.name.as_ref() == c.tool)
+                .ok_or("TOOL_MISSING")?;
+            if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
+                return Err("READ_ONLY_HINT_REQUIRED");
+            }
+            let input = Value::Object(entry.input_schema.as_ref().clone());
+            if c.schema.as_ref().is_some_and(|s| s != &input) {
+                return Err("SCHEMA_CHANGED");
+            }
+            if !validator(&input)?.is_valid(&Value::Object(c.arguments.clone())) {
+                return Err("INVALID_ARGUMENTS");
+            }
+            validators.push((
+                c.output_schema.as_ref().map(validator).transpose()?,
+                entry
+                    .output_schema
+                    .as_ref()
+                    .map(|s| validator(&Value::Object(s.as_ref().clone())))
+                    .transpose()?,
+            ));
         }
-        let response = client
-            .call_tool(
-                CallToolRequestParams::new(c.tool.clone()).with_arguments(c.arguments.clone()),
-            )
-            .await
-            .map_err(|_| "CALL_FAILED")?;
-        if response.is_error == Some(true) {
-            return Err("TOOL_ERROR");
-        }
-        if response.structured_content.as_ref() != Some(&c.expected) {
-            return Err("RESULT_CHANGED");
+        for (c, (expected, declared)) in suite.contracts.iter().zip(validators) {
+            let response = client
+                .call_tool(
+                    CallToolRequestParams::new(c.tool.clone()).with_arguments(c.arguments.clone()),
+                )
+                .await
+                .map_err(|_| "CALL_FAILED")?;
+            if response.is_error == Some(true) {
+                return Err("TOOL_ERROR");
+            }
+            let result = response
+                .structured_content
+                .as_ref()
+                .ok_or("RESULT_MISSING")?;
+            if expected
+                .iter()
+                .chain(declared.iter())
+                .any(|v| !v.is_valid(result))
+            {
+                return Err("OUTPUT_SCHEMA_CHANGED");
+            }
+            if c.expected.as_ref().is_some_and(|v| v != result) {
+                return Err("RESULT_CHANGED");
+            }
         }
         Ok(())
     }
@@ -82,6 +196,14 @@ async fn probe(path: &Path, c: &Contract) -> Result<(), Stage> {
 }
 
 pub async fn report(server: Option<PathBuf>, contract: Option<PathBuf>) -> Value {
+    check(server, contract, None, &[]).await
+}
+pub async fn check(
+    server: Option<PathBuf>,
+    contract: Option<PathBuf>,
+    module: Option<PathBuf>,
+    env: &[String],
+) -> Value {
     let run = async {
         let path = match server {
             Some(p) => p,
@@ -91,12 +213,78 @@ pub async fn report(server: Option<PathBuf>, contract: Option<PathBuf>) -> Value
             Some(p) => std::fs::read(p).map_err(|_| "CONTRACT_MISSING")?,
             None => DEFAULT.as_bytes().to_vec(),
         };
-        let c: Contract = serde_json::from_slice(&bytes).map_err(|_| "INVALID_CONTRACT")?;
+        let mut suite = Suite::parse(&bytes)?;
+        if let Some(p) = module {
+            let m = std::fs::read(p).map_err(|_| "MANIFEST_MISSING")?;
+            suite.bind(&serde_json::from_slice(&m).map_err(|_| "INVALID_MANIFEST")?)?;
+        }
         let exe = path.canonicalize().map_err(|_| "SERVER_MISSING")?;
-        probe(&exe, &c).await
+        probe(&exe, &suite, env).await
     };
     let status = timeout(Duration::from_secs(15), run)
         .await
         .unwrap_or(Err("TIMEOUT"));
     json!({"module":MODULE,"revision":REV,"ok":status.is_ok(),"code":status.err().unwrap_or("OK")})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const MULTI: &[u8] = include_bytes!("../../developer.contract.json");
+
+    #[test]
+    fn legacy_and_dynamic_values() {
+        assert!(Suite::parse(DEFAULT.as_bytes()).is_ok());
+        let valid = validator(&json!({"type":"number","minimum":0,"maximum":100})).unwrap();
+        for value in [0.0, 1.2, 100.0] {
+            assert!(valid.is_valid(&json!(value)))
+        }
+        assert!(!valid.is_valid(&json!(101)));
+        assert!(!valid.is_valid(&Value::Null));
+    }
+
+    #[test]
+    fn reject_ambiguous_or_duplicate_contracts() {
+        let mut v: Value = serde_json::from_slice(MULTI).unwrap();
+        let invalid = |v: &Value| Suite::parse(&serde_json::to_vec(v).unwrap()).is_err();
+        v["contracts"][0]["expected"] = Value::Null;
+        assert!(invalid(&v));
+        v["contracts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("output_schema");
+        assert!(!invalid(&v));
+        v["contracts"][1]["tool"] = v["contracts"][0]["tool"].clone();
+        assert!(invalid(&v));
+    }
+
+    #[test]
+    fn manifest_binds_catalog_and_launch() {
+        let mut suite = Suite::parse(MULTI).unwrap();
+        let mut m: Value = serde_json::from_str(include_str!("../../module.json")).unwrap();
+        suite.bind(&m).unwrap();
+        suite.args = vec!["other".into()];
+        assert_eq!(suite.bind(&m), Err("MANIFEST_MISMATCH"));
+        suite.args.clear();
+        m["tools"][1]["id"] = json!("unknown.read");
+        assert_eq!(suite.bind(&m), Err("MANIFEST_MISMATCH"));
+    }
+
+    #[tokio::test]
+    async fn reject_environment_and_missing_program() {
+        let suite = Suite::parse(MULTI).unwrap();
+        assert_eq!(
+            probe(
+                &std::env::current_exe().unwrap(),
+                &suite,
+                &["SECRET".into()]
+            )
+            .await,
+            Err("ENV_NOT_ALLOWED")
+        );
+        assert_eq!(
+            probe(Path::new(""), &suite, &[]).await,
+            Err("SERVER_MISSING")
+        );
+    }
 }

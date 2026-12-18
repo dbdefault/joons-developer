@@ -18,5 +18,11 @@
       "category": "Development/MCP",
       "description": "Check the bundled example tool, schema and result."
     }
+  ],
+  "schema_version": 1,
+  "repository": "dbdefault/joons-developer",
+  "targets": [
+    "windows-x86_64",
+    "linux-x86_64"
   ]
 }

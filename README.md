@@ -63,7 +63,21 @@ cargo build --release --manifest-path ../hello-module/Cargo.toml
 
 Append .exe to both executable paths on Windows. Edit the generated tool and its contract together. A contract contains the tool name, JSON arguments, exact input schema and expected structuredContent. The CLI checks the read-only hint and compares the schema and response as JSON values. Use stable fixtures without generated timestamps or random IDs.
 
-Only pass a trusted local executable that starts a stdio MCP server without arguments. It runs with your operating system permissions. The read-only hint is a server declaration, not an operating system sandbox. The probe clears inherited environment variables except SystemRoot on Windows and times out after 15 seconds.
+## Multi-tool modules
+
+Run this after building the whole workspace. The bundled example must be next to the server.
+
+```sh
+./target/release/joons-developer check --server ./target/release/joons-developer --module module.json --contract developer.contract.json
+```
+
+Use [developer.contract.json](developer.contract.json) for a version 1 suite. Set args to an array of literal process arguments. With --module, the [module schema](developer/module.schema.json) supplies the serve argument and binds the complete set of tool IDs. The selected executable always comes from --server. Only use trusted contracts. Each entry requires tool, arguments and exactly one of expected (exact structured JSON) or output_schema (a self-contained JSON Schema with format validation). The optional schema pins the exact advertised input schema. The probe validates the arguments and checks any advertised output schema. File and network schema retrieval are disabled.
+
+All listed tools must match the suite exactly and declare read-only access before any tool runs. Use a separate suite per scenario. For a live snapshot constrain CPU to a number between 0 and 100 and use date-time for timestamps. Check relationships such as available bytes versus total bytes in module tests. Keep the original single-tool contract for the no-argument example.
+
+Repeat --pass-env KEY on the trusted CLI to inherit selected PATH, HOME, USERPROFILE, SSH_AUTH_SOCK, XDG_CONFIG_HOME or APPDATA values. Avoid passing SSH access during fixture tests. The MCP interface always runs the bundled example with no extra environment.
+
+Only pass a trusted local executable. It runs with your operating system permissions. The read-only hint is a server declaration, not an operating system sandbox. The probe clears inherited environment variables by default except SystemRoot on Windows and times out after 15 seconds.
 
 ## Troubleshooting
 
@@ -74,6 +88,8 @@ Only pass a trusted local executable that starts a stdio MCP server without argu
 | CONTRACT_MISSING or INVALID_CONTRACT | Check the file path and JSON fields. |
 | TOOL_MISSING or READ_ONLY_HINT_REQUIRED | Inspect the tool catalog and annotations. |
 | SCHEMA_CHANGED or RESULT_CHANGED | Review the observed contract before changing the fixture. |
+| INVALID_MANIFEST or MANIFEST_MISMATCH | Check the module version, tool set and arguments. |
+| CATALOG_CHANGED or OUTPUT_SCHEMA_CHANGED | Compare the complete catalog and live result with the suite. |
 | CALL_FAILED, TOOL_ERROR or TIMEOUT | Inspect the server separately and check the request. |
 
 A failed check exits with code 1. Invalid CLI arguments exit with code 2. The optional justfile provides build, check, ci, inspect, new and package commands. The inspect recipe requires the MCP Inspector CLI. The package recipe uses tar to create a local archive.

@@ -33,6 +33,10 @@ enum Action {
         server: Option<PathBuf>,
         #[arg(long)]
         contract: Option<PathBuf>,
+        #[arg(long, requires = "server", requires = "contract")]
+        module: Option<PathBuf>,
+        #[arg(long, requires = "server")]
+        pass_env: Vec<String>,
     },
     /// Expose only developer.info and the bundled sample check on stdio.
     Serve,
@@ -106,8 +110,13 @@ async fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Action::Check { server, contract } => {
-            let r = report(server, contract).await;
+        Action::Check {
+            server,
+            contract,
+            module,
+            pass_env,
+        } => {
+            let r = joons_developer::check(server, contract, module, &pass_env).await;
             println!("{r}");
             if r["ok"] != true {
                 return Ok(ExitCode::FAILURE);

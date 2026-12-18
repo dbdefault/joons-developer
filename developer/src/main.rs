@@ -38,7 +38,12 @@ enum Action {
         #[arg(long, requires = "server")]
         pass_env: Vec<String>,
     },
-    /// Expose only developer.info and the bundled sample check on stdio.
+    /// Probe the external Serena MCP (semantic code search/edit) tools list.
+    Serena {
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+    /// Expose developer tools on stdio.
     Serve,
 }
 
@@ -63,6 +68,19 @@ impl Developer {
     )]
     async fn info_tool(&self) -> CallToolResult {
         CallToolResult::structured(info())
+    }
+    #[tool(
+        name = "developer.serena",
+        description = "Probe external Serena MCP (oraios/serena, GPL-3.0) semantic code tools: find_symbol, find_referencing_symbols, rename_symbol. File/shell tools stay off via ide-assistant context.",
+        annotations(read_only_hint = true)
+    )]
+    async fn serena_tool(&self) -> CallToolResult {
+        let r = joons_developer::serena_probe(None).await;
+        if r["ok"] == true {
+            CallToolResult::structured(r)
+        } else {
+            CallToolResult::structured_error(r)
+        }
     }
     #[tool(
         name = "developer.check",
@@ -95,6 +113,7 @@ async fn main() -> Result<ExitCode> {
                     item["argv"] = json!([match t["id"].as_str() {
                         Some("developer.info") => "doctor",
                         Some("developer.check") => "check",
+                        Some("developer.serena") => "serena",
                         _ => unreachable!("unknown embedded action"),
                     }]);
                     item["confirmation"] = json!(false);
@@ -117,6 +136,13 @@ async fn main() -> Result<ExitCode> {
             pass_env,
         } => {
             let r = joons_developer::check(server, contract, module, &pass_env).await;
+            println!("{r}");
+            if r["ok"] != true {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Action::Serena { project } => {
+            let r = joons_developer::serena_probe(project).await;
             println!("{r}");
             if r["ok"] != true {
                 return Ok(ExitCode::FAILURE);

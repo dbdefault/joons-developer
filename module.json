@@ -17,6 +17,11 @@
       "id": "developer.check",
       "category": "Development/MCP",
       "description": "Check the bundled example tool, schema and result."
+    },
+    {
+      "id": "developer.serena",
+      "category": "Development/Code",
+      "description": "Probe external Serena MCP semantic code tools (find references, rename)."
     }
   ],
   "schema_version": 1,

@@ -1,19 +1,38 @@
 {
   "schema_version": 1,
-  "args": ["serve"],
+  "args": [
+    "serve"
+  ],
   "contracts": [
     {
       "tool": "developer.info",
       "arguments": {},
       "output_schema": {
         "type": "object",
-        "required": ["product", "revision", "os", "arch", "sample_present"],
+        "required": [
+          "product",
+          "revision",
+          "os",
+          "arch",
+          "sample_present"
+        ],
         "properties": {
-          "product": {"const":"JOONS 3.0"},
-          "revision": {"pattern":"^[0-9]{6}$","type":"string"},
-          "os": {"type":"string"},
-          "arch": {"type":"string"},
-          "sample_present": {"const":true}
+          "product": {
+            "const": "JOONS 3.0"
+          },
+          "revision": {
+            "pattern": "^[0-9]{6}$",
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "sample_present": {
+            "const": true
+          }
         }
       }
     },
@@ -22,8 +41,41 @@
       "arguments": {},
       "output_schema": {
         "type": "object",
-        "required": ["ok","code"],
-        "properties": {"ok":{"const":true},"code":{"const":"OK"}}
+        "required": [
+          "ok",
+          "code"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "code": {
+            "const": "OK"
+          }
+        }
+      }
+    },
+    {
+      "tool": "developer.serena",
+      "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "program",
+          "tool_count"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "program": {
+            "const": "serena"
+          },
+          "tool_count": {
+            "type": "integer"
+          }
+        }
       }
     }
   ]

@@ -371,7 +371,7 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            return json!({"ok": false, "program": "serena", "error": format!("serena is not installed or not on PATH: {e}"), "install": "uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent"});
+            return json!({"ok": false, "program": "serena", "tool_count": 0, "tools": [], "error": format!("serena is not installed or not on PATH: {e}"), "install": "uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent"});
         }
     };
     let mut stdin = child.stdin.take().expect("stdin");

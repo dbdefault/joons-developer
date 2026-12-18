@@ -67,7 +67,7 @@
         ],
         "properties": {
           "ok": {
-            "const": true
+            "type": "boolean"
           },
           "program": {
             "const": "serena"

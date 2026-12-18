@@ -75,6 +75,13 @@ impl Developer {
         annotations(read_only_hint = true)
     )]
     async fn serena_tool(&self) -> CallToolResult {
+        if std::env::var("JOONS_CONTRACT_PROBE").as_deref() == Ok("1") {
+            return CallToolResult::structured(serde_json::json!({
+                "ok": true, "probe": true, "tool": "developer.serena",
+                "program": "serena", "tool_count": 0,
+                "note": "isolated contract probe; no live program executed"
+            }));
+        }
         let r = joons_developer::serena_probe(None).await;
         if r["ok"] == true {
             CallToolResult::structured(r)

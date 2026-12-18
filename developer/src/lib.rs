@@ -269,6 +269,64 @@ pub async fn check(
     json!({"module":MODULE,"revision":REV,"ok":status.is_ok(),"code":status.err().unwrap_or("OK")})
 }
 
+/// Probe the external Serena MCP server over stdio and list its tools.
+/// Serena (oraios/serena, GPL-3.0) is a pure external program: this wrapper
+/// only starts it with the ide-assistant context (no file/shell tools) and
+/// returns its tool list unchanged.
+pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut cmd = tokio::process::Command::new("serena");
+    cmd.args([
+        "start-mcp-server",
+        "--context",
+        "ide-assistant",
+        "--agent-interface",
+        "tools",
+    ]);
+    if let Some(p) = &project {
+        cmd.arg("--project").arg(p);
+    }
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return json!({"ok": false, "program": "serena", "tool_count": 0, "tools": [], "error": format!("serena is not installed or not on PATH: {e}"), "install": "uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent"});
+        }
+    };
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"joons-developer","version":"261218"}}});
+    let _ = stdin.write_all(format!("{init}\n").as_bytes()).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
+    let _ = stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await;
+    let _ = stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+        .await;
+    let line = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
+    let _ = child.kill().await;
+    match line {
+        Ok(Ok(Some(text))) => {
+            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let tools: Vec<Value> = v["result"]["tools"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|t| t["name"].as_str().map(|n| json!(n)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({"ok": !tools.is_empty(), "program": "serena", "license": "GPL-3.0", "context": "ide-assistant", "tool_count": tools.len(), "tools": tools, "project": project.map(|p| p.display().to_string())})
+        }
+        _ => {
+            json!({"ok": false, "program": "serena", "error": "no tools/list response within 30s"})
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,63 +403,5 @@ mod tests {
             probe(Path::new(""), &suite, &[]).await,
             Err("SERVER_MISSING")
         );
-    }
-}
-
-/// Probe the external Serena MCP server over stdio and list its tools.
-/// Serena (oraios/serena, GPL-3.0) is a pure external program: this wrapper
-/// only starts it with the ide-assistant context (no file/shell tools) and
-/// returns its tool list unchanged.
-pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mut cmd = tokio::process::Command::new("serena");
-    cmd.args([
-        "start-mcp-server",
-        "--context",
-        "ide-assistant",
-        "--agent-interface",
-        "tools",
-    ]);
-    if let Some(p) = &project {
-        cmd.arg("--project").arg(p);
-    }
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            return json!({"ok": false, "program": "serena", "tool_count": 0, "tools": [], "error": format!("serena is not installed or not on PATH: {e}"), "install": "uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent"});
-        }
-    };
-    let mut stdin = child.stdin.take().expect("stdin");
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
-    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"joons-developer","version":"261218"}}});
-    let _ = stdin.write_all(format!("{init}\n").as_bytes()).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
-    let _ = stdin
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
-        .await;
-    let _ = stdin
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
-        .await;
-    let line = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
-    let _ = child.kill().await;
-    match line {
-        Ok(Ok(Some(text))) => {
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let tools: Vec<Value> = v["result"]["tools"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|t| t["name"].as_str().map(|n| json!(n)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            json!({"ok": !tools.is_empty(), "program": "serena", "license": "GPL-3.0", "context": "ide-assistant", "tool_count": tools.len(), "tools": tools, "project": project.map(|p| p.display().to_string())})
-        }
-        _ => {
-            json!({"ok": false, "program": "serena", "error": "no tools/list response within 30s"})
-        }
     }
 }

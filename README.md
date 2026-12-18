@@ -93,3 +93,19 @@ Only pass a trusted local executable. It runs with your operating system permiss
 | CALL_FAILED, TOOL_ERROR or TIMEOUT | Inspect the server separately and check the request. |
 
 A failed check exits with code 1. Invalid CLI arguments exit with code 2. The optional justfile provides build, check, ci, inspect, new and package commands. The inspect recipe requires the MCP Inspector CLI. The package recipe uses tar to create a local archive.
+
+
+## Mixed tool contracts
+
+A version 1 manifest defaults to read-only calls. Require at least one safe call.
+For each state-changing tool declare `"metadata_only": true` and an exact
+`input_schema` object. The live annotations must explicitly set readOnlyHint
+to false and destructiveHint to true. Both probes validate the full catalog
+before calling only read-only tools. Neither probe authorizes changes.
+Older checkers reject the extended manifest. Upgrade both before use.
+
+Developer requires --module and a matching contract entry with metadata_only
+set to true, the same schema in schema, empty arguments and no expected or
+output_schema field. Release records skipped mutation IDs in the receipt.
+JOONS_CONTRACT_PROBE=1 selects an isolated stdio test configuration on
+supporting servers. This does not validate a live deployment or OAuth.

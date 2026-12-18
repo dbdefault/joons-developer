@@ -18,6 +18,8 @@ const DEFAULT: &str = include_str!("../../contract.json");
 #[serde(deny_unknown_fields)]
 struct Contract {
     tool: String,
+    #[serde(default)]
+    metadata_only: bool,
     arguments: Map<String, Value>,
     schema: Option<Value>,
     #[serde(default, deserialize_with = "present")]
@@ -66,12 +68,20 @@ impl Suite {
             }
         };
         let mut ids = std::collections::HashSet::new();
-        if suite.schema_version != 1
+        if suite.contracts.iter().all(|c| c.metadata_only)
+            || suite.schema_version != 1
             || suite.contracts.is_empty()
             || suite.contracts.iter().any(|c| {
                 c.tool.is_empty()
                     || !ids.insert(&c.tool)
-                    || c.expected.is_some() == c.output_schema.is_some()
+                    || if c.metadata_only {
+                        !c.arguments.is_empty()
+                            || c.expected.is_some()
+                            || c.output_schema.is_some()
+                            || !c.schema.as_ref().is_some_and(Value::is_object)
+                    } else {
+                        c.expected.is_some() == c.output_schema.is_some()
+                    }
             })
         {
             return Err("INVALID_CONTRACT");
@@ -100,6 +110,19 @@ impl Suite {
         {
             return Err("MANIFEST_MISMATCH");
         }
+        for c in &self.contracts {
+            let item = module["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == c.tool)
+                .ok_or("MANIFEST_MISMATCH")?;
+            if c.metadata_only != (item["metadata_only"] == true)
+                || (c.metadata_only && c.schema.as_ref() != item.get("input_schema"))
+            {
+                return Err("MANIFEST_MISMATCH");
+            }
+        }
         self.args = args;
         Ok(())
     }
@@ -110,7 +133,7 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
     }
     let mut cmd = Command::new(path);
     cmd.env_clear().stderr(Stdio::null()).kill_on_drop(true);
-    cmd.args(&suite.args);
+    cmd.args(&suite.args).env("JOONS_CONTRACT_PROBE", "1");
     for key in env {
         if !matches!(
             key.as_str(),
@@ -124,7 +147,9 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
     }
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
-        cmd.env("SystemRoot", root);
+        cmd.env("SystemRoot", root)
+            .env("TEMP", std::env::temp_dir())
+            .env("TMP", std::env::temp_dir());
     }
     let io = TokioChildProcess::builder(cmd)
         .stderr(Stdio::null())
@@ -144,14 +169,24 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
                 .iter()
                 .find(|t| t.name.as_ref() == c.tool)
                 .ok_or("TOOL_MISSING")?;
-            if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
+            if c.metadata_only {
+                if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(false)
+                    || entry.annotations.as_ref().and_then(|a| a.destructive_hint) != Some(true)
+                {
+                    return Err("MUTATION_HINT_REQUIRED");
+                }
+            } else if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
                 return Err("READ_ONLY_HINT_REQUIRED");
             }
             let input = Value::Object(entry.input_schema.as_ref().clone());
             if c.schema.as_ref().is_some_and(|s| s != &input) {
                 return Err("SCHEMA_CHANGED");
             }
-            if !validator(&input)?.is_valid(&Value::Object(c.arguments.clone())) {
+            let compiled = validator(&input)?;
+            if c.metadata_only {
+                continue;
+            }
+            if !compiled.is_valid(&Value::Object(c.arguments.clone())) {
                 return Err("INVALID_ARGUMENTS");
             }
             validators.push((
@@ -163,7 +198,12 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
                     .transpose()?,
             ));
         }
-        for (c, (expected, declared)) in suite.contracts.iter().zip(validators) {
+        for (c, (expected, declared)) in suite
+            .contracts
+            .iter()
+            .filter(|c| !c.metadata_only)
+            .zip(validators)
+        {
             let response = client
                 .call_tool(
                     CallToolRequestParams::new(c.tool.clone()).with_arguments(c.arguments.clone()),
@@ -217,6 +257,8 @@ pub async fn check(
         if let Some(p) = module {
             let m = std::fs::read(p).map_err(|_| "MANIFEST_MISSING")?;
             suite.bind(&serde_json::from_slice(&m).map_err(|_| "INVALID_MANIFEST")?)?;
+        } else if suite.contracts.iter().any(|c| c.metadata_only) {
+            return Err("MANIFEST_REQUIRED");
         }
         let exe = path.canonicalize().map_err(|_| "SERVER_MISSING")?;
         probe(&exe, &suite, env).await
@@ -232,6 +274,23 @@ mod tests {
     use super::*;
     const MULTI: &[u8] = include_bytes!("../../developer.contract.json");
 
+    #[test]
+    fn mixed_requires_matching_manifest() {
+        let mut v: Value = serde_json::from_slice(MULTI).unwrap();
+        let mut m: Value = serde_json::from_str(include_str!("../../module.json")).unwrap();
+        let schema = json!({"type":"object","required":["id"]});
+        let id = v["contracts"][1]["tool"].clone();
+        v["contracts"][1] = json!({"tool":id,"metadata_only":true,"arguments":{},"schema":schema});
+        let mut suite = Suite::parse(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert!(suite.bind(&m).is_err());
+        m["tools"][1]["metadata_only"] = json!(true);
+        m["tools"][1]["input_schema"] = schema;
+        suite.bind(&m).unwrap();
+        m["tools"][1]["input_schema"]["required"] = json!(["changed"]);
+        assert!(suite.bind(&m).is_err());
+        v["contracts"][1]["expected"] = json!(true);
+        assert!(Suite::parse(&serde_json::to_vec(&v).unwrap()).is_err());
+    }
     #[test]
     fn legacy_and_dynamic_values() {
         assert!(Suite::parse(DEFAULT.as_bytes()).is_ok());

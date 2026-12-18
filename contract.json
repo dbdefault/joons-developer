@@ -1,0 +1,23 @@
+{
+  "tool": "sample.read",
+  "arguments": {
+    "key": "demo"
+  },
+  "expected": {
+    "key": "demo",
+    "value": "JOONS 3.0"
+  },
+  "schema": {
+    "type": "object",
+    "properties": {
+      "key": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "key"
+    ],
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false
+  }
+}

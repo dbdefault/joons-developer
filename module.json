@@ -1,0 +1,22 @@
+{
+  "product": "JOONS 3.0",
+  "module": "JOONS Developer 261218",
+  "revision": "261218",
+  "transport": "stdio",
+  "executable": "joons-developer",
+  "args": [
+    "serve"
+  ],
+  "tools": [
+    {
+      "id": "developer.info",
+      "category": "Development/Environment",
+      "description": "Read the revision and platform."
+    },
+    {
+      "id": "developer.check",
+      "category": "Development/MCP",
+      "description": "Check the bundled example tool, schema and result."
+    }
+  ]
+}

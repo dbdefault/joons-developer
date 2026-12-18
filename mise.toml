@@ -1,0 +1,5 @@
+# Optional version pins for the development PC. Not needed to run a packaged binary.
+[tools]
+rust = "1.100.1"
+just = "1.59.0"
+node = "24.22.3"

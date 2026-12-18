@@ -1,0 +1,127 @@
+// JOONS 3.0 · JOONS Developer 261218
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use rmcp::{
+    ServerHandler, ServiceExt,
+    handler::server::router::tool::ToolRouter,
+    model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig},
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+
+use serde_json::{Value, json};
+use std::{path::PathBuf, process::ExitCode};
+
+const REV: &str = "261218";
+const MODULE: &str = "JOONS Developer 261218";
+
+#[derive(Parser)]
+#[command(name="joons-developer", version=REV, about=MODULE)]
+struct Cli {
+    #[command(subcommand)]
+    action: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Print identity and local sample availability.
+    Doctor,
+    /// Print a JOONS 3.0 menu fragment for the current installation.
+    Book,
+    /// Run one read-only probe against a trusted local stdio executable.
+    Check {
+        #[arg(long)]
+        server: Option<PathBuf>,
+        #[arg(long)]
+        contract: Option<PathBuf>,
+    },
+    /// Expose only developer.info and the bundled sample check on stdio.
+    Serve,
+}
+
+use joons_developer::{info, report};
+#[derive(Clone)]
+struct Developer {
+    tool_router: ToolRouter<Self>,
+}
+#[tool_handler(router=self.tool_router)]
+impl ServerHandler for Developer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("joons-developer", REV).with_title(MODULE))
+    }
+}
+#[tool_router]
+impl Developer {
+    #[tool(
+        name = "developer.info",
+        description = "Read the JOONS Developer revision and platform.",
+        annotations(read_only_hint = true)
+    )]
+    async fn info_tool(&self) -> CallToolResult {
+        CallToolResult::structured(info())
+    }
+    #[tool(
+        name = "developer.check",
+        description = "Probe only the bundled public sample MCP.",
+        annotations(read_only_hint = true)
+    )]
+    async fn check_tool(&self) -> CallToolResult {
+        let r = report(None, None).await;
+        if r["ok"] == true {
+            CallToolResult::structured(r)
+        } else {
+            CallToolResult::structured_error(r)
+        }
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<ExitCode> {
+    match Cli::parse().action {
+        Action::Book => {
+            let exe = std::env::current_exe()?;
+            let module: Value = serde_json::from_str(include_str!("../../module.json"))?;
+            let entries: Vec<_> = module["tools"]
+                .as_array()
+                .expect("embedded tools")
+                .iter()
+                .map(|t| {
+                    let mut item = t.clone();
+                    item["program"] = json!(exe);
+                    item["argv"] = json!([match t["id"].as_str() {
+                        Some("developer.info") => "doctor",
+                        Some("developer.check") => "check",
+                        _ => unreachable!("unknown embedded action"),
+                    }]);
+                    item["confirmation"] = json!(false);
+                    item
+                })
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&entries)?);
+        }
+        Action::Doctor => {
+            let r = info();
+            println!("{r}");
+            if r["sample_present"] != true {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Action::Check { server, contract } => {
+            let r = report(server, contract).await;
+            println!("{r}");
+            if r["ok"] != true {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Action::Serve => {
+            Developer {
+                tool_router: Developer::tool_router(),
+            }
+            .serve(stdio())
+            .await?
+            .waiting()
+            .await?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}

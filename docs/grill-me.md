@@ -34,4 +34,4 @@ the user already decided with "proceed".
 
 Write the plan, then implement with the Working discipline in
 AGENTS.md: systematic debugging, verification before completion,
-code review, tests first lightly.
+code review, and light tests first.

@@ -31,7 +31,7 @@ fn sample() -> std::io::Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(format!("example{}", std::env::consts::EXE_SUFFIX)))
 }
 pub fn info() -> Value {
-    json!({"product":"JOONS 3.0","module":MODULE,"revision":REV,
+    json!({"product":"JOONS 3.0","module":MODULE,"revision":REV,"commit":env!("JOONS_BUILD_COMMIT"),
         "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "sample_present":sample().is_ok_and(|p|p.is_file())})
 }

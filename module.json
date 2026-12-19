@@ -11,7 +11,7 @@
     {
       "id": "developer.info",
       "category": "Development/Environment",
-      "description": "Read the revision and platform."
+      "description": "Read the revision, build commit and platform."
     },
     {
       "id": "developer.check",

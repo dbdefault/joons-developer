@@ -127,7 +127,7 @@ impl ServerHandler for Developer {
 impl Developer {
     #[tool(
         name = "developer.info",
-        description = "Read the JOONS Developer revision and platform.",
+        description = "Read the JOONS Developer revision, build commit and platform.",
         annotations(read_only_hint = true)
     )]
     async fn info_tool(&self) -> CallToolResult {

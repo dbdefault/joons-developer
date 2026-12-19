@@ -1,8 +1,8 @@
 # Developer tools guide
 
-Six external pure programs, wrapped transparently. Arguments pass
-through unchanged, one argv entry each; stdout, stderr and exit code
-return as-is. Nothing is ranked, filtered or summarized. If a program
+Six external pure programs, wrapped transparently, plus the
+Serena probe. Wrapper arguments pass through unchanged, one argv
+entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
 is missing, the error names it; install it, do not work around it.
 Program path override: `JOONS_DEVELOPER_<KEY>_CMD`.
 
@@ -49,6 +49,12 @@ Install: `cargo install cargo-nextest --locked`
 Dependency license, duplicate and advisory checks.
 Example args: `["check"]` with cwd = repo root.
 Install: `cargo install cargo-deny --locked`
+
+### developer.serena (Serena MCP probe, read-only)
+Probe the external Serena MCP server (oraios/serena, GPL-3.0) over
+stdio with the ide-assistant context and list its tools. Optional
+project path argument.
+Install: `uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent`
 
 ## Rules for weaker models
 

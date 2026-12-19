@@ -22,6 +22,11 @@
       "id": "developer.serena",
       "category": "Development/Code",
       "description": "Probe external Serena MCP semantic code tools (find references, rename)."
+    },
+    {
+      "id": "developer.guide",
+      "category": "Development/Planning",
+      "description": "Read the grill-me planning guide before medium-or-larger work."
     }
   ],
   "schema_version": 1,

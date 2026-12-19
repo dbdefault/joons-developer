@@ -35,6 +35,9 @@ pub fn info() -> Value {
         "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "sample_present":sample().is_ok_and(|p|p.is_file())})
 }
+pub fn guide() -> Value {
+    json!({"ok":true,"guide":"grill-me","when":"medium-or-larger work only; skip small fixes and already-decided work","text":include_str!("../../docs/grill-me.md")})
+}
 type Stage = &'static str;
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {

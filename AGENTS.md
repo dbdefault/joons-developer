@@ -26,3 +26,16 @@ Before merging, review the whole diff against the request: scope creep, contract
 
 For new behavior, write the failing contract or unit test first and watch it fail for the right reason, then implement the minimum that passes. Pure-program wrappers need a contract test with a missing-program error case. Do not delete working code to satisfy a ritual; the point is a test that would have caught the defect.
 
+
+### Grill-me planning (medium-or-larger work only)
+
+Adapted from [mattpocock/skills](https://github.com/mattpocock/skills)
+`grilling` (MIT), trimmed for JOONS. Full guide: `docs/grill-me.md`,
+also served read-only as the `developer.guide` MCP tool so any AI
+(phone, Muse, local model) reads the same method. Tool descriptions
+stay one line; read the guide only when planning medium-or-larger
+work, never for small fixes or already-decided work. Facts first via
+tools, ask only implementation-changing decisions, at most 2-3 rounds
+of 3-5 questions with the recommended answer first, plain easy
+Korean, no execution before the user confirms, and record decisions
+plus the verification method before starting.

@@ -38,6 +38,8 @@ enum Action {
         #[arg(long, requires = "server")]
         pass_env: Vec<String>,
     },
+    /// Print the grill-me planning guide for medium-or-larger work.
+    Guide,
     /// Probe the external Serena MCP (semantic code search/edit) tools list.
     Serena {
         #[arg(long)]
@@ -47,7 +49,7 @@ enum Action {
     Serve,
 }
 
-use joons_developer::{info, report};
+use joons_developer::{guide, info, report};
 #[derive(Clone)]
 struct Developer {
     tool_router: ToolRouter<Self>,
@@ -90,6 +92,14 @@ impl Developer {
         }
     }
     #[tool(
+        name = "developer.guide",
+        description = "Read the grill-me planning guide. For medium-or-larger work, read this before planning; skip for small fixes.",
+        annotations(read_only_hint = true)
+    )]
+    async fn guide_tool(&self) -> CallToolResult {
+        CallToolResult::structured(guide())
+    }
+    #[tool(
         name = "developer.check",
         description = "Probe only the bundled public sample MCP.",
         annotations(read_only_hint = true)
@@ -121,6 +131,7 @@ async fn main() -> Result<ExitCode> {
                         Some("developer.info") => "doctor",
                         Some("developer.check") => "check",
                         Some("developer.serena") => "serena",
+                        Some("developer.guide") => "guide",
                         _ => unreachable!("unknown embedded action"),
                     }]);
                     item["confirmation"] = json!(false);
@@ -128,6 +139,9 @@ async fn main() -> Result<ExitCode> {
                 })
                 .collect();
             println!("{}", serde_json::to_string_pretty(&entries)?);
+        }
+        Action::Guide => {
+            println!("{}", guide()["text"].as_str().unwrap_or_default());
         }
         Action::Doctor => {
             let r = info();

@@ -35,8 +35,63 @@ pub fn info() -> Value {
         "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "sample_present":sample().is_ok_and(|p|p.is_file())})
 }
-pub fn guide() -> Value {
-    json!({"ok":true,"guide":"grill-me","when":"medium-or-larger work only; skip small fixes and already-decided work","text":include_str!("../../docs/grill-me.md")})
+pub fn guide(topic: Option<&str>) -> Value {
+    match topic {
+        Some("tools") => {
+            json!({"ok":true,"guide":"tools","when":"stuck choosing or calling a developer tool","text":include_str!("../../docs/dev-tools.md")})
+        }
+        _ => {
+            json!({"ok":true,"guide":"grill-me","when":"medium-or-larger work only; skip small fixes and already-decided work","text":include_str!("../../docs/grill-me.md")})
+        }
+    }
+}
+
+/// Run one external pure program transparently: argv passes through
+/// unchanged (no shell), stdout/stderr/exit code return as-is.
+/// Program path can be overridden with JOONS_DEVELOPER_<KEY>_CMD.
+pub async fn run_external(
+    key: &str,
+    program: &str,
+    prefix: &[&str],
+    args: &[String],
+    cwd: Option<&str>,
+) -> Value {
+    let env_key = format!("JOONS_DEVELOPER_{}_CMD", key.to_ascii_uppercase());
+    let program = std::env::var(&env_key).unwrap_or_else(|_| program.to_string());
+    let started = std::time::Instant::now();
+    let mut cmd = Command::new(&program);
+    cmd.args(prefix).args(args).stdin(Stdio::null());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let run = timeout(Duration::from_secs(600), cmd.output()).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let cap = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        if text.len() > 65536 {
+            format!("{}...[truncated]", &text[..65536])
+        } else {
+            text.into_owned()
+        }
+    };
+    match run {
+        Ok(Ok(out)) => json!({
+            "ok": out.status.success(), "program": program,
+            "argv": prefix.iter().map(|a| a.to_string()).chain(args.iter().cloned()).collect::<Vec<_>>(),
+            "exit_code": out.status.code(), "stdout": cap(&out.stdout),
+            "stderr": cap(&out.stderr), "elapsed_ms": elapsed_ms,
+        }),
+        Ok(Err(e)) => json!({
+            "ok": false, "program": program, "exit_code": null,
+            "stdout": "", "stderr": "", "elapsed_ms": elapsed_ms,
+            "error": format!("{program} is not installed or not runnable: {e}. See developer.guide topic=tools for install commands."),
+        }),
+        Err(_) => json!({
+            "ok": false, "program": program, "exit_code": null,
+            "stdout": "", "stderr": "", "elapsed_ms": elapsed_ms,
+            "error": "timed out after 600s",
+        }),
+    }
 }
 type Stage = &'static str;
 

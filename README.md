@@ -110,3 +110,14 @@ set to true, the same schema in schema, empty arguments and no expected or
 output_schema field. Release records skipped mutation IDs in the receipt.
 JOONS_CONTRACT_PROBE=1 selects an isolated stdio test configuration on
 supporting servers. This does not validate a live deployment or OAuth.
+
+
+## External developer tools
+
+`developer.generate` (cargo-generate), `developer.forecall` (Forecall CLI),
+`developer.promptfoo` (promptfoo), `developer.prek` (prek),
+`developer.nextest` (cargo-nextest) and `developer.deny` (cargo-deny) wrap
+external pure programs transparently: argv in, stdout/stderr/exit code out.
+Write/control tools require user approval at the gateway. Short descriptions
+only; detail lives in `docs/dev-tools.md`, read via `developer.guide`
+with `topic=tools` when stuck.

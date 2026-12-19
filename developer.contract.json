@@ -77,6 +77,30 @@
           }
         }
       }
+    },
+    {
+      "tool": "developer.guide",
+      "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "guide",
+          "text"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "guide": {
+            "const": "grill-me"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 200
+          }
+        }
+      }
     }
   ]
 }

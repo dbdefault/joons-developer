@@ -12,6 +12,7 @@
         "required": [
           "product",
           "revision",
+          "commit",
           "os",
           "arch",
           "sample_present"
@@ -32,6 +33,10 @@
           },
           "sample_present": {
             "const": true
+          },
+          "commit": {
+            "pattern": "^[0-9a-f]{40}$",
+            "type": "string"
           }
         }
       }

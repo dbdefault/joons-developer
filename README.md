@@ -46,11 +46,13 @@ Merge this entry into your client's MCP settings. Use an absolute path. On Windo
 
 | Tool | Arguments | Result |
 |---|---|---|
-| developer.info | {} | Revision, platform and example availability |
+| developer.info | {} | Revision, build commit, platform and example availability |
 | developer.guide | {} | Grill-me planning guide for medium-or-larger work |
 | developer.check | {} | Contract check for the bundled example |
 
-Both tools are read-only. The client cannot supply an arbitrary executable. The serve command waits for an MCP client. Use check for an immediate result. The book command prints a menu fragment containing local absolute paths. Regenerate it if you move the binary and keep it out of public commits.
+The info, guide, check and serena tools are read-only; the external
+tool wrappers below require approval for write/control work. The
+client cannot supply an arbitrary executable for the bundled example. The serve command waits for an MCP client. Use check for an immediate result. The book command prints a menu fragment containing local absolute paths. Regenerate it if you move the binary and keep it out of public commits.
 
 ## Create and test a new server
 

@@ -27,6 +27,128 @@
       "id": "developer.guide",
       "category": "Development/Planning",
       "description": "Read the grill-me planning guide before medium-or-larger work."
+    },
+    {
+      "id": "developer.generate",
+      "category": "Development/Scaffold",
+      "description": "Scaffold a new module from a template with cargo-generate. Writes files; approval required.",
+      "metadata_only": true,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": {
+            "default": [],
+            "description": "Arguments passed to the program unchanged, one argv entry each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "default": null,
+            "description": "Working directory for the program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "id": "developer.forecall",
+      "category": "Development/Quality",
+      "description": "Score MCP tool descriptions with Forecall CLI. Read-only."
+    },
+    {
+      "id": "developer.promptfoo",
+      "category": "Development/Quality",
+      "description": "Measure tool-choice accuracy with promptfoo eval. Approval required.",
+      "metadata_only": true,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": {
+            "default": [],
+            "description": "Arguments passed to the program unchanged, one argv entry each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "default": null,
+            "description": "Working directory for the program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "id": "developer.prek",
+      "category": "Development/Quality",
+      "description": "Run pre-commit hooks with prek. Approval required.",
+      "metadata_only": true,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": {
+            "default": [],
+            "description": "Arguments passed to the program unchanged, one argv entry each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "default": null,
+            "description": "Working directory for the program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "id": "developer.nextest",
+      "category": "Development/Test",
+      "description": "Run Rust tests with cargo-nextest. Approval required.",
+      "metadata_only": true,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": {
+            "default": [],
+            "description": "Arguments passed to the program unchanged, one argv entry each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "default": null,
+            "description": "Working directory for the program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "id": "developer.deny",
+      "category": "Development/Quality",
+      "description": "Check dependency licenses with cargo-deny. Read-only."
     }
   ],
   "schema_version": 1,

@@ -9,6 +9,8 @@ use rmcp::{
     transport::stdio,
 };
 
+use rmcp::{handler::server::wrapper::Parameters, schemars};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::ExitCode};
 
@@ -40,6 +42,16 @@ enum Action {
     },
     /// Print the grill-me planning guide for medium-or-larger work.
     Guide,
+    /// Run an external pure developer program (generate/forecall/promptfoo/prek/nextest/deny).
+    Run {
+        /// Tool key: generate, forecall, promptfoo, prek, nextest, deny.
+        tool: String,
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Arguments passed to the program unchanged.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Probe the external Serena MCP (semantic code search/edit) tools list.
     Serena {
         #[arg(long)]
@@ -49,7 +61,57 @@ enum Action {
     Serve,
 }
 
-use joons_developer::{guide, info, report};
+use joons_developer::{guide, info, report, run_external};
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct RunArgs {
+    /// Arguments passed to the program unchanged, one argv entry each.
+    #[serde(default)]
+    args: Vec<String>,
+    /// Working directory for the program.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct GuideArgs {
+    /// Omit for the grill-me planning guide; use "tools" for the developer-tools guide.
+    #[serde(default)]
+    topic: Option<String>,
+}
+
+#[cfg(windows)]
+const NPX: &str = "npx.cmd";
+#[cfg(not(windows))]
+const NPX: &str = "npx";
+fn spec(key: &str) -> Option<(&'static str, &'static [&'static str])> {
+    match key {
+        "generate" => Some(("cargo", &["generate"])),
+        "forecall" => Some((NPX, &["-y", "forecall"])),
+        "promptfoo" => Some((NPX, &["-y", "promptfoo"])),
+        "prek" => Some(("prek", &[])),
+        "nextest" => Some(("cargo", &["nextest"])),
+        "deny" => Some(("cargo", &["deny"])),
+        _ => None,
+    }
+}
+
+async fn run_tool(key: &str, a: RunArgs) -> CallToolResult {
+    if std::env::var("JOONS_CONTRACT_PROBE").as_deref() == Ok("1") {
+        return CallToolResult::structured(json!({
+            "ok": true, "probe": true, "tool": format!("developer.{key}"),
+            "program": spec(key).map(|s| s.0).unwrap_or(""),
+            "note": "isolated contract probe; no live program executed"
+        }));
+    }
+    let (program, prefix) = spec(key).expect("known tool");
+    let r = run_external(key, program, prefix, &a.args, a.cwd.as_deref()).await;
+    if r["ok"] == true {
+        CallToolResult::structured(r)
+    } else {
+        CallToolResult::structured_error(r)
+    }
+}
 #[derive(Clone)]
 struct Developer {
     tool_router: ToolRouter<Self>,
@@ -93,11 +155,60 @@ impl Developer {
     }
     #[tool(
         name = "developer.guide",
-        description = "Read the grill-me planning guide. For medium-or-larger work, read this before planning; skip for small fixes.",
+        description = "Read a guide. Default: grill-me planning for medium-or-larger work. topic=tools: developer tools detail when stuck.",
         annotations(read_only_hint = true)
     )]
-    async fn guide_tool(&self) -> CallToolResult {
-        CallToolResult::structured(guide())
+    async fn guide_tool(&self, Parameters(a): Parameters<GuideArgs>) -> CallToolResult {
+        CallToolResult::structured(guide(a.topic.as_deref()))
+    }
+
+    #[tool(
+        name = "developer.generate",
+        description = "Scaffold a new module from a template with cargo-generate. Writes files; approval required. Detail: developer.guide topic=tools.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn generate_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
+        run_tool("generate", a).await
+    }
+    #[tool(
+        name = "developer.forecall",
+        description = "Score MCP tool descriptions with Forecall CLI (lint a tools JSON). Read-only. Detail: developer.guide topic=tools.",
+        annotations(read_only_hint = true)
+    )]
+    async fn forecall_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
+        run_tool("forecall", a).await
+    }
+    #[tool(
+        name = "developer.promptfoo",
+        description = "Measure whether a model picks the right tool with promptfoo eval. May call model APIs; approval required. Detail: developer.guide topic=tools.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn promptfoo_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
+        run_tool("promptfoo", a).await
+    }
+    #[tool(
+        name = "developer.prek",
+        description = "Run pre-commit hooks with prek (fmt/clippy/test gate). Hooks may fix files; approval required. Detail: developer.guide topic=tools.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn prek_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
+        run_tool("prek", a).await
+    }
+    #[tool(
+        name = "developer.nextest",
+        description = "Run Rust tests fast with cargo-nextest. Executes test code; approval required. Detail: developer.guide topic=tools.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn nextest_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
+        run_tool("nextest", a).await
+    }
+    #[tool(
+        name = "developer.deny",
+        description = "Check dependency licenses and advisories with cargo-deny. Read-only. Detail: developer.guide topic=tools.",
+        annotations(read_only_hint = true)
+    )]
+    async fn deny_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
+        run_tool("deny", a).await
     }
     #[tool(
         name = "developer.check",
@@ -132,16 +243,30 @@ async fn main() -> Result<ExitCode> {
                         Some("developer.check") => "check",
                         Some("developer.serena") => "serena",
                         Some("developer.guide") => "guide",
+                        Some("developer.generate") => "run generate",
+                        Some("developer.forecall") => "run forecall",
+                        Some("developer.promptfoo") => "run promptfoo",
+                        Some("developer.prek") => "run prek",
+                        Some("developer.nextest") => "run nextest",
+                        Some("developer.deny") => "run deny",
                         _ => unreachable!("unknown embedded action"),
                     }]);
-                    item["confirmation"] = json!(false);
+                    item["confirmation"] = json!(matches!(
+                        t["id"].as_str(),
+                        Some(
+                            "developer.generate"
+                                | "developer.promptfoo"
+                                | "developer.prek"
+                                | "developer.nextest"
+                        )
+                    ));
                     item
                 })
                 .collect();
             println!("{}", serde_json::to_string_pretty(&entries)?);
         }
         Action::Guide => {
-            println!("{}", guide()["text"].as_str().unwrap_or_default());
+            println!("{}", guide(None)["text"].as_str().unwrap_or_default());
         }
         Action::Doctor => {
             let r = info();
@@ -157,6 +282,17 @@ async fn main() -> Result<ExitCode> {
             pass_env,
         } => {
             let r = joons_developer::check(server, contract, module, &pass_env).await;
+            println!("{r}");
+            if r["ok"] != true {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Action::Run { tool, cwd, args } => {
+            let Some((program, prefix)) = spec(&tool) else {
+                eprintln!("unknown tool: {tool}");
+                return Ok(ExitCode::FAILURE);
+            };
+            let r = run_external(&tool, program, prefix, &args, cwd.as_deref()).await;
             println!("{r}");
             if r["ok"] != true {
                 return Ok(ExitCode::FAILURE);

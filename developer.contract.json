@@ -5,6 +5,36 @@
   ],
   "contracts": [
     {
+      "tool": "developer.context7_resolve",
+      "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "endpoint", "upstream_tool", "result"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "endpoint": {"const": "https://mcp.context7.com/mcp"},
+          "upstream_tool": {"const": "resolve-library-id"},
+          "result": {"type": "object", "required": ["content", "structuredContent"]}
+        }
+      }
+    },
+    {
+      "tool": "developer.context7_docs",
+      "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "endpoint", "upstream_tool", "result"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "endpoint": {"const": "https://mcp.context7.com/mcp"},
+          "upstream_tool": {"const": "query-docs"},
+          "result": {"type": "object", "required": ["content", "structuredContent"]}
+        }
+      }
+    },
+    {
       "tool": "developer.info",
       "arguments": {},
       "output_schema": {

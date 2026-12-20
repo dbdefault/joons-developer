@@ -50,7 +50,7 @@ For an actual code repair follow [AGENTS.md](AGENTS.md): reproduce, inspect the 
 
 ## Complete MCP catalog
 
-These are all ten IDs in [module.json](module.json). The annotations are in `Developer` in [developer/src/main.rs](developer/src/main.rs). `args` is an array of literal strings, not a shell command; `cwd` is an optional working-directory string or null. Wrappers default to `{"args":[],"cwd":null}`; use the advertised input schema as the authoritative contract.
+These are all twelve IDs in [module.json](module.json). The annotations are in `Developer` in [developer/src/main.rs](developer/src/main.rs). `args` is an array of literal strings, not a shell command; `cwd` is an optional working-directory string or null. Wrappers default to `{"args":[],"cwd":null}`; use the advertised input schema as the authoritative contract.
 
 | ID | Input and behavior | Access and external dependency |
 |---|---|---|
@@ -58,6 +58,8 @@ These are all ten IDs in [module.json](module.json). The annotations are in `Dev
 | `developer.check` | `{}`; bundled example only, not a caller-selected server. | Read-only declaration; executes bundled example. |
 | `developer.serena` | `{}`; starts Serena and returns its tools list. | Read-only declaration; external `serena` on PATH, GPL-3.0, `ide-assistant` context. |
 | `developer.guide` | `{}` or `{"topic":"tools"}`; embedded planning or tools guide. | Read-only, no external program. |
+| `developer.context7_resolve` | Nonempty `libraryName`, `query` strings for live calls; upstream `resolve-library-id`. | Read-only, open-world; anonymous official Context7 HTTP. |
+| `developer.context7_docs` | Nonempty `libraryId`, `query` strings for live calls; optional `language`, `version` forwarded when supplied; upstream `query-docs`. | Read-only, open-world; anonymous official Context7 HTTP. |
 | `developer.generate` | `args`, `cwd`; passes arguments to `cargo generate`. | Metadata-only in manifest; writes files and requires approval, cargo-generate required. |
 | `developer.forecall` | `args`, `cwd`; passes to `npx -y forecall`. | Read-only annotation; `npx`/Node required; `npx -y` can obtain a package. |
 | `developer.promptfoo` | `args`, `cwd`; passes to `npx -y promptfoo`. | Metadata-only; approval required; may call model APIs and incur external effects. |
@@ -78,12 +80,42 @@ joons-developer check [--server PATH] [--contract PATH] [--module PATH] [--pass-
 joons-developer guide
 joons-developer run TOOL [--cwd DIR] [ARGS ...]
 joons-developer serena [--project PATH]
+joons-developer context7-resolve --library-name NAME --query PUBLIC_QUESTION
+joons-developer context7-docs --library-id ID --query PUBLIC_QUESTION [--language LANGUAGE] [--version VERSION]
 joons-developer serve
 ```
 
 `--module` requires both `--server` and `--contract`; `--pass-env` requires `--server`. Permitted keys are `PATH`, `HOME`, `USERPROFILE`, `SSH_AUTH_SOCK`, `XDG_CONFIG_HOME`, and `APPDATA`; other keys return `ENV_NOT_ALLOWED`. `run` accepts `generate`, `forecall`, `promptfoo`, `prek`, `nextest`, or `deny`; an unknown key fails. `serena --project` is CLI-only; the MCP `developer.serena` takes no project argument. Build dependencies include `rmcp`, `serde`, `tokio`, `serde_json`, `clap`, `anyhow` and `jsonschema`; see [developer/Cargo.toml](developer/Cargo.toml) and [Cargo.toml](Cargo.toml).
 
 ## Worked synthetic failure and repair
+
+### Context7 transport maintenance
+
+`developer/src/context7.rs` owns the typed arguments, fixed endpoint,
+validation, isolated probe, HTTP transport and result/error envelope.
+The guide describes privacy and failure behavior. Only these two tools create
+HTTP clients; registration, guides, bundled checks and other local functions
+must remain usable offline. Contract probes return `probe:true` and synthetic
+upstream-shaped results before any HTTP client is constructed.
+Argument fields default to empty strings to support Release's empty-object
+offline probes; live calls reject missing/blank values before connecting.
+
+The implementation enables rmcp's Streamable HTTP reqwest transport and adds
+reqwest 0.13 with rustls TLS and its default AWS-LC provider. Default reqwest
+features are off: no cookies, automatic proxy inheritance or OAuth support is
+enabled. Certificate verification uses platform trust. Windows and Linux
+share the same Rust implementation; no curl, Node or shell command is involved.
+Cargo.lock pins the transitive HTTP/TLS dependencies.
+
+Run `cargo test -p joons-developer --locked context7::tests` for synthetic
+request mapping, empty-input rejection, offline probe marking, JSON/SSE
+responses, upstream tool errors and HTTP rejection coverage. Local mock HTTP
+servers bind ephemeral loopback ports and are joined; tests use no public
+network. Run the full suite and module-bound contract after a catalog change.
+For a live check use only a generic public query and a library ID returned
+by resolve; do not send source files or environment values. A live failure
+never justifies adding credentials, changing the endpoint or weakening TLS.
+HTTP diagnostic bodies are deliberately omitted from local error results.
 
 The following are source-derived expectations, not a recorded execution. With the bundled example alongside the checker, [contract.json](contract.json) supplies:
 

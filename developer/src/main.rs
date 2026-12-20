@@ -59,8 +59,27 @@ enum Action {
     },
     /// Expose developer tools on stdio.
     Serve,
+    /// Resolve a public library name with anonymous Context7.
+    Context7Resolve {
+        #[arg(long)]
+        library_name: String,
+        #[arg(long)]
+        query: String,
+    },
+    /// Query public Context7 documentation with a resolved library ID.
+    Context7Docs {
+        #[arg(long)]
+        library_id: String,
+        #[arg(long)]
+        query: String,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        version: Option<String>,
+    },
 }
 
+use joons_developer::context7::{self, DocsArgs, Request, ResolveArgs};
 use joons_developer::{guide, info, report, run_external};
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -125,6 +144,24 @@ impl ServerHandler for Developer {
 }
 #[tool_router]
 impl Developer {
+    #[tool(
+        name = "developer.context7_resolve",
+        description = "Resolve a public library name to Context7 IDs anonymously. Public queries only; no secrets or private code.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn context7_resolve(&self, Parameters(a): Parameters<ResolveArgs>) -> CallToolResult {
+        context7::call(Request::Resolve(a)).await
+    }
+
+    #[tool(
+        name = "developer.context7_docs",
+        description = "Query public Context7 docs by libraryId from context7_resolve, with optional language/version. Public queries only; no secrets or private code.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn context7_docs(&self, Parameters(a): Parameters<DocsArgs>) -> CallToolResult {
+        context7::call(Request::Docs(a)).await
+    }
+
     #[tool(
         name = "developer.info",
         description = "Read the JOONS Developer revision, build commit and platform.",
@@ -228,6 +265,38 @@ impl Developer {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<ExitCode> {
     match Cli::parse().action {
+        Action::Context7Resolve {
+            library_name,
+            query,
+        } => {
+            let result = context7::call(Request::Resolve(ResolveArgs {
+                library_name,
+                query,
+            }))
+            .await;
+            println!("{}", serde_json::to_string(&result)?);
+            if result.is_error == Some(true) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Action::Context7Docs {
+            library_id,
+            query,
+            language,
+            version,
+        } => {
+            let result = context7::call(Request::Docs(DocsArgs {
+                library_id,
+                query,
+                language,
+                version,
+            }))
+            .await;
+            println!("{}", serde_json::to_string(&result)?);
+            if result.is_error == Some(true) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Action::Book => {
             let exe = std::env::current_exe()?;
             let module: Value = serde_json::from_str(include_str!("../../module.json"))?;
@@ -243,6 +312,8 @@ async fn main() -> Result<ExitCode> {
                         Some("developer.check") => "check",
                         Some("developer.serena") => "serena",
                         Some("developer.guide") => "guide",
+                        Some("developer.context7_resolve") => "context7-resolve",
+                        Some("developer.context7_docs") => "context7-docs",
                         Some("developer.generate") => "run generate",
                         Some("developer.forecall") => "run forecall",
                         Some("developer.promptfoo") => "run promptfoo",

@@ -1,7 +1,7 @@
 # Developer tools guide
 
 Six external pure programs, wrapped transparently, plus the
-Serena probe. Wrapper arguments pass through unchanged, one argv
+Serena probe and two anonymous Context7 documentation tools. Wrapper arguments pass through unchanged, one argv
 entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
 is missing, the error names it; install it, do not work around it.
 Program path override: `JOONS_DEVELOPER_<KEY>_CMD`.
@@ -17,6 +17,44 @@ Program path override: `JOONS_DEVELOPER_<KEY>_CMD`.
 7. `developer.promptfoo` — only when measuring tool-choice accuracy.
 
 ## Each tool
+
+### developer.context7_resolve / developer.context7_docs (Context7, read-only)
+Resolve first with `{"libraryName":"React","query":"useState basic example"}`.
+Choose a returned ID, then query docs with
+`{"libraryId":"/facebook/react","query":"useState basic example"}`.
+The ID above is illustrative; use the actual resolve result.
+Docs also accepts optional `language` and `version` strings and forwards them
+unchanged when supplied (omitted values are not sent). For example add
+`"language":"TypeScript","version":"19"`; do not append the version to the ID.
+Only public documentation questions may be sent. Never include credentials,
+personal data, proprietary code or confidential project context. These tools
+send the supplied strings to the external Context7 service; they cannot
+determine whether your text is confidential.
+
+The fixed endpoint is `https://mcp.context7.com/mcp`, using MCP Streamable HTTP
+with no accounts, keys, Authorization header, shell or configurable URL.
+Redirects and proxy inheritance are disabled. TLS certificates are verified.
+Resolve calls upstream `resolve-library-id`; docs calls `query-docs`.
+Each result has `ok`, `endpoint`, `upstream_tool` and the unchanged upstream
+MCP `result` (including text content and structured content when supplied).
+Upstream tool errors remain MCP errors. Local failures have `ok:false`,
+`code`, `stage`, `endpoint` and a generic note; upstream HTTP diagnostic
+bodies are not echoed. Empty inputs fail with `INVALID_ARGUMENTS`.
+Initialization/call failures (network, HTTP auth/rate limits, malformed
+protocol responses) return `UPSTREAM_UNAVAILABLE`, not empty docs.
+There are no application retries or automatic session-expiry replays;
+the SDK may reconnect interrupted SSE streams. The whole operation is bounded
+to 30 seconds (`TIMEOUT`), including a 10-second connection deadline.
+Do not sign in, add keys or repeatedly retry a rejected anonymous request.
+Existing local tools do not contact Context7.
+
+`JOONS_CONTRACT_PROBE=1` returns an explicitly marked synthetic result before
+creating an HTTP client; it proves offline compatibility, not live availability.
+For compatibility with offline empty-object probes, fields default to empty
+strings in the advertised schema; nonempty values are required for live calls.
+CLI equivalents: `context7-resolve --library-name React --query "useState basic example"`
+and `context7-docs --library-id ID --query "useState basic example"`.
+The docs CLI also accepts `--language LANGUAGE` and `--version VERSION`.
 
 ### developer.generate (cargo-generate, write, approval)
 Scaffold a project from a git template.

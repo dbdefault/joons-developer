@@ -9,6 +9,16 @@
   ],
   "tools": [
     {
+      "id": "developer.context7_resolve",
+      "category": "Development/Documentation",
+      "description": "Resolve public library names to Context7 IDs anonymously. Never send sensitive queries."
+    },
+    {
+      "id": "developer.context7_docs",
+      "category": "Development/Documentation",
+      "description": "Query public Context7 docs by libraryId anonymously, with optional language/version. Never send sensitive queries."
+    },
+    {
       "id": "developer.info",
       "category": "Development/Environment",
       "description": "Read the revision, build commit and platform."

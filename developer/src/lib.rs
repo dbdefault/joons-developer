@@ -10,6 +10,8 @@ use std::{
 };
 use tokio::{process::Command, time::timeout};
 
+pub mod context7;
+
 const REV: &str = "261218";
 const MODULE: &str = "JOONS Developer 261218";
 const DEFAULT: &str = include_str!("../../contract.json");

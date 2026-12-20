@@ -51,8 +51,10 @@ Merge this entry into your client's MCP settings. Use an absolute path. On Windo
 | developer.info | {} | Revision, build commit, platform and example availability |
 | developer.guide | {} | Grill-me planning guide for medium-or-larger work |
 | developer.check | {} | Contract check for the bundled example |
+| developer.context7_resolve | {"libraryName":"React","query":"useState basic example"} | Public library IDs from anonymous Context7 |
+| developer.context7_docs | {"libraryId":"ID from resolve","query":"useState basic example"}; optional language, version | Public documentation from Context7 |
 
-The info, guide, check and serena tools are read-only; the external
+The info, guide, check, serena and Context7 tools are read-only; the external
 tool wrappers below require approval for write/control work. The
 client cannot supply an arbitrary executable for the bundled example. The serve command waits for an MCP client. Use check for an immediate result. The book command prints a menu fragment containing local absolute paths. Regenerate it if you move the binary and keep it out of public commits.
 
@@ -129,3 +131,21 @@ through a multibyte character can panic. The exit code is reported separately.
 Write/control tools require user approval at the gateway. Short descriptions
 only; detail lives in `docs/dev-tools.md`, read via `developer.guide`
 with `topic=tools` when stuck.
+
+## Anonymous Context7 documentation
+
+Resolve a library first, then pass a returned ID to docs. These tools send
+only the supplied public library name/ID and question to the fixed official
+`https://mcp.context7.com/mcp` endpoint over MCP Streamable HTTP. No account,
+API key, configurable URL or shell is used. Never send secrets, personal data,
+private code or confidential project details. Redirects and inherited proxies
+are disabled; TLS verification stays enabled.
+
+Results preserve the upstream MCP result inside `{ok, endpoint, upstream_tool,
+result}`. Network, HTTP auth/rate-limit and protocol errors fail explicitly;
+requests have a 30-second total deadline and no application retries.
+See `developer.guide` with `topic=tools` for exact errors and CLI equivalents.
+Anonymous service availability/limits are external and not guaranteed.
+Existing local functions still work without network. The complete module-bound
+contract check sets `JOONS_CONTRACT_PROBE=1` internally and exercises synthetic
+Context7 results without HTTP; it is not evidence of a live query.

@@ -4,6 +4,8 @@ Build a small MCP server and check its behavior from a Rust CLI. The included se
 
 **Source release 261218** · [MIT license](LICENSE) · [Tool manifest](module.json) · [Contract](contract.json) · [Contributor guide](AGENTS.md)
 
+Maintainers: start with the [maintenance manual](MAINTENANCE.md) for source maps, contract failures, safe local probes and compatibility boundaries. For a missing bundled example run `doctor`; for a changed tool or result inspect the contract before updating it.
+
 ## Quick start
 
 Install Git, a Rust toolchain supporting edition 2024, Cargo and a native linker. Run these commands from a terminal.
@@ -119,7 +121,11 @@ supporting servers. This does not validate a live deployment or OAuth.
 `developer.generate` (cargo-generate), `developer.forecall` (Forecall CLI),
 `developer.promptfoo` (promptfoo), `developer.prek` (prek),
 `developer.nextest` (cargo-nextest) and `developer.deny` (cargo-deny) wrap
-external pure programs transparently: argv in, stdout/stderr/exit code out.
+external programs without a shell: arguments are passed through, but output is
+not byte-transparent. Each buffered stdout and stderr stream is decoded with
+lossy UTF-8 and, if its decoded byte length exceeds 65,536, sliced at byte
+65,536 and suffixed with `...[truncated]`. Invalid bytes are replaced; slicing
+through a multibyte character can panic. The exit code is reported separately.
 Write/control tools require user approval at the gateway. Short descriptions
 only; detail lives in `docs/dev-tools.md`, read via `developer.guide`
 with `topic=tools` when stuck.

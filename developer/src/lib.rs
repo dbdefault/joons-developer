@@ -64,6 +64,13 @@ pub async fn run_external(
     let mut cmd = Command::new(&program);
     cmd.args(prefix).args(args).stdin(Stdio::null());
     if let Some(dir) = cwd {
+        if !std::path::Path::new(dir).is_dir() {
+            return json!({
+                "ok": false, "program": program, "exit_code": null,
+                "phase": "cwd", "stdout": "", "stderr": "", "elapsed_ms": 0,
+                "error": format!("working directory does not exist or is not a directory: {dir}"),
+            });
+        }
         cmd.current_dir(dir);
     }
     let run = timeout(Duration::from_secs(600), cmd.output()).await;
@@ -71,7 +78,11 @@ pub async fn run_external(
     let cap = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         if text.len() > 65536 {
-            format!("{}...[truncated]", &text[..65536])
+            let mut end = 65536;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}...[truncated]", &text[..end])
         } else {
             text.into_owned()
         }

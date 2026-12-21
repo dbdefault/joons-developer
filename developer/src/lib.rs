@@ -4,8 +4,10 @@ use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProces
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{process::Command, time::timeout};
@@ -223,6 +225,16 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
             return Err("CATALOG_CHANGED");
         }
         let mut validators = Vec::new();
+        let mut compiled_cache: HashMap<String, Arc<jsonschema::Validator>> = HashMap::new();
+        let mut get_validator = |schema: &Value| -> Result<Arc<jsonschema::Validator>, Stage> {
+            let key = serde_json::to_string(schema).unwrap_or_default();
+            if let Some(v) = compiled_cache.get(&key) {
+                return Ok(Arc::clone(v));
+            }
+            let v = Arc::new(validator(schema)?);
+            compiled_cache.insert(key, Arc::clone(&v));
+            Ok(v)
+        };
         for c in &suite.contracts {
             let entry = tools
                 .iter()
@@ -241,7 +253,7 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
             if c.schema.as_ref().is_some_and(|s| s != &input) {
                 return Err("SCHEMA_CHANGED");
             }
-            let compiled = validator(&input)?;
+            let compiled = get_validator(&input)?;
             if c.metadata_only {
                 continue;
             }
@@ -249,11 +261,14 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
                 return Err("INVALID_ARGUMENTS");
             }
             validators.push((
-                c.output_schema.as_ref().map(validator).transpose()?,
+                c.output_schema
+                    .as_ref()
+                    .map(&mut get_validator)
+                    .transpose()?,
                 entry
                     .output_schema
                     .as_ref()
-                    .map(|s| validator(&Value::Object(s.as_ref().clone())))
+                    .map(|s| get_validator(&Value::Object(s.as_ref().clone())))
                     .transpose()?,
             ));
         }

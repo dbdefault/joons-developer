@@ -4,8 +4,10 @@ use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProces
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{process::Command, time::timeout};
@@ -62,8 +64,18 @@ pub async fn run_external(
     let program = std::env::var(&env_key).unwrap_or_else(|_| program.to_string());
     let started = std::time::Instant::now();
     let mut cmd = Command::new(&program);
-    cmd.args(prefix).args(args).stdin(Stdio::null());
+    cmd.args(prefix)
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
     if let Some(dir) = cwd {
+        if !std::path::Path::new(dir).is_dir() {
+            return json!({
+                "ok": false, "program": program, "exit_code": null,
+                "phase": "cwd", "stdout": "", "stderr": "", "elapsed_ms": 0,
+                "error": format!("working directory does not exist or is not a directory: {dir}"),
+            });
+        }
         cmd.current_dir(dir);
     }
     let run = timeout(Duration::from_secs(600), cmd.output()).await;
@@ -71,7 +83,11 @@ pub async fn run_external(
     let cap = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         if text.len() > 65536 {
-            format!("{}...[truncated]", &text[..65536])
+            let mut end = 65536;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}...[truncated]", &text[..end])
         } else {
             text.into_owned()
         }
@@ -170,13 +186,14 @@ impl Suite {
         {
             return Err("MANIFEST_MISMATCH");
         }
+        let tool_index: std::collections::HashMap<&str, &Value> = module["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str().map(|id| (id, t)))
+            .collect();
         for c in &self.contracts {
-            let item = module["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["id"] == c.tool)
-                .ok_or("MANIFEST_MISMATCH")?;
+            let item = *tool_index.get(c.tool.as_str()).ok_or("MANIFEST_MISMATCH")?;
             if c.metadata_only != (item["metadata_only"] == true)
                 || (c.metadata_only && c.schema.as_ref() != item.get("input_schema"))
             {
@@ -224,6 +241,16 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
             return Err("CATALOG_CHANGED");
         }
         let mut validators = Vec::new();
+        let mut compiled_cache: HashMap<String, Arc<jsonschema::Validator>> = HashMap::new();
+        let mut get_validator = |schema: &Value| -> Result<Arc<jsonschema::Validator>, Stage> {
+            let key = serde_json::to_string(schema).unwrap_or_default();
+            if let Some(v) = compiled_cache.get(&key) {
+                return Ok(Arc::clone(v));
+            }
+            let v = Arc::new(validator(schema)?);
+            compiled_cache.insert(key, Arc::clone(&v));
+            Ok(v)
+        };
         for c in &suite.contracts {
             let entry = tools
                 .iter()
@@ -242,7 +269,7 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
             if c.schema.as_ref().is_some_and(|s| s != &input) {
                 return Err("SCHEMA_CHANGED");
             }
-            let compiled = validator(&input)?;
+            let compiled = get_validator(&input)?;
             if c.metadata_only {
                 continue;
             }
@@ -250,11 +277,14 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
                 return Err("INVALID_ARGUMENTS");
             }
             validators.push((
-                c.output_schema.as_ref().map(validator).transpose()?,
+                c.output_schema
+                    .as_ref()
+                    .map(&mut get_validator)
+                    .transpose()?,
                 entry
                     .output_schema
                     .as_ref()
-                    .map(|s| validator(&Value::Object(s.as_ref().clone())))
+                    .map(|s| get_validator(&Value::Object(s.as_ref().clone())))
                     .transpose()?,
             ));
         }
@@ -333,6 +363,28 @@ pub async fn check(
 /// Serena (oraios/serena, GPL-3.0) is a pure external program: this wrapper
 /// only starts it with the ide-assistant context (no file/shell tools) and
 /// returns its tool list unchanged.
+async fn wait_for_jsonrpc_id<R>(
+    lines: &mut tokio::io::Lines<R>,
+    expected_id: u64,
+    timeout_dur: std::time::Duration,
+) -> std::result::Result<Option<Value>, tokio::time::error::Elapsed>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    tokio::time::timeout(timeout_dur, async {
+        while let Ok(Some(text)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if v.get("id").and_then(Value::as_u64) == Some(expected_id) {
+                return Some(v);
+            }
+        }
+        None
+    })
+    .await
+}
+
 pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut cmd = tokio::process::Command::new("serena");
@@ -366,11 +418,10 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let _ = stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
         .await;
-    let line = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
+    let line = wait_for_jsonrpc_id(&mut lines, 2, std::time::Duration::from_secs(30)).await;
     let _ = child.kill().await;
     match line {
-        Ok(Ok(Some(text))) => {
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Ok(Some(v)) => {
             let tools: Vec<Value> = v["result"]["tools"]
                 .as_array()
                 .map(|a| {
@@ -381,7 +432,10 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
                 .unwrap_or_default();
             json!({"ok": !tools.is_empty(), "program": "serena", "license": "GPL-3.0", "context": "ide-assistant", "tool_count": tools.len(), "tools": tools, "project": project.map(|p| p.display().to_string())})
         }
-        _ => {
+        Ok(None) => {
+            json!({"ok": false, "program": "serena", "error": "stream closed before tools/list response (id=2)"})
+        }
+        Err(_) => {
             json!({"ok": false, "program": "serena", "error": "no tools/list response within 30s"})
         }
     }
@@ -463,5 +517,20 @@ mod tests {
             probe(Path::new(""), &suite, &[]).await,
             Err("SERVER_MISSING")
         );
+    }
+
+    #[tokio::test]
+    async fn wait_for_jsonrpc_id_skips_progress_notifications() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let stream = concat!(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"a\"},{\"name\":\"b\"}]}}\n"
+        );
+        let mut lines = BufReader::new(stream.as_bytes()).lines();
+        let resp = wait_for_jsonrpc_id(&mut lines, 2, std::time::Duration::from_secs(2))
+            .await
+            .expect("should not time out")
+            .expect("should find id=2");
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 2);
     }
 }

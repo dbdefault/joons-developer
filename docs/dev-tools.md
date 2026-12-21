@@ -4,7 +4,7 @@ Six external pure programs, wrapped transparently, plus the
 Serena probe and two anonymous Context7 documentation tools. Wrapper arguments pass through unchanged, one argv
 entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
 is missing, the error names it; install it, do not work around it.
-Program path override: `JOONS_DEVELOPER_<KEY>_CMD`.
+Program path override: `JOONS_DEVELOPER_<KEY>_CMD`. For `forecall` and `promptfoo` (default launcher: `npx`), this override replaces only the launcher executable and preserves the `npx` prefix arguments, so provide an `npx`-compatible launcher rather than a standalone CLI.
 
 ## Standard order for new-module work
 

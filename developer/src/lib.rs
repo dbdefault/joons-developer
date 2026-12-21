@@ -62,7 +62,10 @@ pub async fn run_external(
     let program = std::env::var(&env_key).unwrap_or_else(|_| program.to_string());
     let started = std::time::Instant::now();
     let mut cmd = Command::new(&program);
-    cmd.args(prefix).args(args).stdin(Stdio::null());
+    cmd.args(prefix)
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
     if let Some(dir) = cwd {
         if !std::path::Path::new(dir).is_dir() {
             return json!({

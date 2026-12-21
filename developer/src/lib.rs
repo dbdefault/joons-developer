@@ -331,6 +331,28 @@ pub async fn check(
 /// Serena (oraios/serena, GPL-3.0) is a pure external program: this wrapper
 /// only starts it with the ide-assistant context (no file/shell tools) and
 /// returns its tool list unchanged.
+async fn wait_for_jsonrpc_id<R>(
+    lines: &mut tokio::io::Lines<R>,
+    expected_id: u64,
+    timeout_dur: std::time::Duration,
+) -> std::result::Result<Option<Value>, tokio::time::error::Elapsed>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    tokio::time::timeout(timeout_dur, async {
+        while let Ok(Some(text)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if v.get("id").and_then(Value::as_u64) == Some(expected_id) {
+                return Some(v);
+            }
+        }
+        None
+    })
+    .await
+}
+
 pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut cmd = tokio::process::Command::new("serena");
@@ -364,11 +386,10 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let _ = stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
         .await;
-    let line = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
+    let line = wait_for_jsonrpc_id(&mut lines, 2, std::time::Duration::from_secs(30)).await;
     let _ = child.kill().await;
     match line {
-        Ok(Ok(Some(text))) => {
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Ok(Some(v)) => {
             let tools: Vec<Value> = v["result"]["tools"]
                 .as_array()
                 .map(|a| {
@@ -379,7 +400,10 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
                 .unwrap_or_default();
             json!({"ok": !tools.is_empty(), "program": "serena", "license": "GPL-3.0", "context": "ide-assistant", "tool_count": tools.len(), "tools": tools, "project": project.map(|p| p.display().to_string())})
         }
-        _ => {
+        Ok(None) => {
+            json!({"ok": false, "program": "serena", "error": "stream closed before tools/list response (id=2)"})
+        }
+        Err(_) => {
             json!({"ok": false, "program": "serena", "error": "no tools/list response within 30s"})
         }
     }
@@ -461,5 +485,20 @@ mod tests {
             probe(Path::new(""), &suite, &[]).await,
             Err("SERVER_MISSING")
         );
+    }
+
+    #[tokio::test]
+    async fn wait_for_jsonrpc_id_skips_progress_notifications() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let stream = concat!(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"a\"},{\"name\":\"b\"}]}}\n"
+        );
+        let mut lines = BufReader::new(stream.as_bytes()).lines();
+        let resp = wait_for_jsonrpc_id(&mut lines, 2, std::time::Duration::from_secs(2))
+            .await
+            .expect("should not time out")
+            .expect("should find id=2");
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 2);
     }
 }

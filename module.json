@@ -148,7 +148,7 @@
     {
       "id": "developer.deny",
       "category": "Development/Quality",
-      "description": "Check dependency licenses with cargo-deny. Read-only."
+      "description": "Check dependency licenses and advisories with cargo-deny. Project sources are read-only, though upstream cargo-deny check may download advisory DBs or update caches unless offline flags are passed."
     }
   ],
   "schema_version": 1,

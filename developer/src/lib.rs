@@ -168,13 +168,14 @@ impl Suite {
         {
             return Err("MANIFEST_MISMATCH");
         }
+        let tool_index: std::collections::HashMap<&str, &Value> = module["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str().map(|id| (id, t)))
+            .collect();
         for c in &self.contracts {
-            let item = module["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["id"] == c.tool)
-                .ok_or("MANIFEST_MISMATCH")?;
+            let item = *tool_index.get(c.tool.as_str()).ok_or("MANIFEST_MISMATCH")?;
             if c.metadata_only != (item["metadata_only"] == true)
                 || (c.metadata_only && c.schema.as_ref() != item.get("input_schema"))
             {

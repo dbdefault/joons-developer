@@ -307,9 +307,7 @@ async fn main() -> Result<ExitCode> {
                 .map(|t| {
                     let mut item = t.clone();
                     item["program"] = json!(exe);
-                    item["argv"] = json!(book_argv(
-                        t["id"].as_str().expect("embedded tool id"),
-                    ));
+                    item["argv"] = json!(book_argv(t["id"].as_str().expect("embedded tool id"),));
                     item["confirmation"] = json!(matches!(
                         t["id"].as_str(),
                         Some(

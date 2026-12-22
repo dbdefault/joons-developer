@@ -269,7 +269,11 @@ fn diff_field_summaries(expected: &Value, actual: &Value) -> Vec<String> {
             for k in keys {
                 match (exp.get(k), act.get(k)) {
                     (Some(ev), Some(av)) if ev != av => {
-                        out.push(format!("{k}: {} vs {}", json_type_name(ev), json_type_name(av)));
+                        out.push(format!(
+                            "{k}: {} vs {}",
+                            json_type_name(ev),
+                            json_type_name(av)
+                        ));
                     }
                     (Some(ev), None) => {
                         out.push(format!("{k}: missing (expected {})", json_type_name(ev)));
@@ -285,7 +289,11 @@ fn diff_field_summaries(expected: &Value, actual: &Value) -> Vec<String> {
             }
         }
         _ => {
-            out.push(format!("$: {} vs {}", json_type_name(expected), json_type_name(actual)));
+            out.push(format!(
+                "$: {} vs {}",
+                json_type_name(expected),
+                json_type_name(actual)
+            ));
         }
     }
     out
@@ -484,7 +492,11 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
                 if !v.is_valid(result) {
                     for err in v.iter_errors(result).take(8) {
                         let path = err.instance_path().to_string();
-                        let label = if path.is_empty() { "$".to_string() } else { path };
+                        let label = if path.is_empty() {
+                            "$".to_string()
+                        } else {
+                            path
+                        };
                         if !schema_paths.contains(&label) {
                             schema_paths.push(label);
                         }
@@ -538,7 +550,10 @@ pub async fn check(
         if let Some(p) = module {
             let m = std::fs::read(p).map_err(|_| FailureDetail::plain("MANIFEST_MISSING"))?;
             suite
-                .bind(&serde_json::from_slice(&m).map_err(|_| FailureDetail::plain("INVALID_MANIFEST"))?)
+                .bind(
+                    &serde_json::from_slice(&m)
+                        .map_err(|_| FailureDetail::plain("INVALID_MANIFEST"))?,
+                )
                 .map_err(FailureDetail::plain)?;
         } else if suite.contracts.iter().any(|c| c.metadata_only) {
             return Err(FailureDetail::plain("MANIFEST_REQUIRED"));
@@ -617,7 +632,9 @@ where
     let mut pages: usize = 0;
     loop {
         let req = match &cursor {
-            Some(c) => json!({"jsonrpc":"2.0","id":req_id,"method":"tools/list","params":{"cursor":c}}),
+            Some(c) => {
+                json!({"jsonrpc":"2.0","id":req_id,"method":"tools/list","params":{"cursor":c}})
+            }
             None => json!({"jsonrpc":"2.0","id":req_id,"method":"tools/list"}),
         };
         let _ = stdin.write_all(format!("{req}\n").as_bytes()).await;
@@ -688,7 +705,8 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let _ = stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
         .await;
-    let collected = collect_serena_tools(&mut stdin, &mut lines, std::time::Duration::from_secs(30)).await;
+    let collected =
+        collect_serena_tools(&mut stdin, &mut lines, std::time::Duration::from_secs(30)).await;
     let _ = child.kill().await;
     match collected {
         Ok((tools, pages, truncated, next_cursor)) => {
@@ -884,11 +902,13 @@ mod tests {
         let actual = json!({"status": "secret_actual_token", "count": 1, "added": "leak"});
         let diff = diff_field_summaries(&expected, &actual);
         assert!(diff.iter().any(|s| s == "status: string vs string"));
-        assert!(diff.iter().any(|s| s == "removed: missing (expected boolean)"));
+        assert!(
+            diff.iter()
+                .any(|s| s == "removed: missing (expected boolean)")
+        );
         assert!(diff.iter().any(|s| s == "added: unexpected (string)"));
         assert!(!diff.iter().any(|s| s.contains("secret_expected_token")));
         assert!(!diff.iter().any(|s| s.contains("secret_actual_token")));
         assert!(!diff.iter().any(|s| s.contains("leak")));
     }
-
 }

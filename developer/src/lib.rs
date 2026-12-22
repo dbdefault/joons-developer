@@ -204,9 +204,84 @@ impl Suite {
         Ok(())
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FailureDetail {
+    code: Stage,
+    tool: Option<String>,
+    stage: Option<&'static str>,
+    fields: Vec<String>,
+}
+
+impl FailureDetail {
+    fn plain(code: Stage) -> Self {
+        Self {
+            code,
+            tool: None,
+            stage: None,
+            fields: Vec::new(),
+        }
+    }
+    fn for_tool(code: Stage, tool: &str, stage: &'static str, fields: Vec<String>) -> Self {
+        Self {
+            code,
+            tool: Some(tool.to_string()),
+            stage: Some(stage),
+            fields,
+        }
+    }
+}
+
+fn json_type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn diff_field_summaries(expected: &Value, actual: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    match (expected, actual) {
+        (Value::Object(exp), Value::Object(act)) => {
+            let mut keys: Vec<&str> = exp.keys().chain(act.keys()).map(String::as_str).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            for k in keys {
+                match (exp.get(k), act.get(k)) {
+                    (Some(ev), Some(av)) if ev != av => {
+                        out.push(format!("{k}: {} vs {}", json_type_name(ev), json_type_name(av)));
+                    }
+                    (Some(ev), None) => {
+                        out.push(format!("{k}: missing (expected {})", json_type_name(ev)));
+                    }
+                    (None, Some(av)) => {
+                        out.push(format!("{k}: unexpected ({})", json_type_name(av)));
+                    }
+                    _ => {}
+                }
+                if out.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        _ => {
+            out.push(format!("$: {} vs {}", json_type_name(expected), json_type_name(actual)));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
 async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> {
+    probe_detailed(path, suite, env).await.map_err(|f| f.code)
+}
+
+async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<(), FailureDetail> {
     if !path.is_file() {
-        return Err("SERVER_MISSING");
+        return Err(FailureDetail::plain("SERVER_MISSING"));
     }
     let mut cmd = Command::new(path);
     cmd.env_clear().stderr(Stdio::null()).kill_on_drop(true);
@@ -216,7 +291,7 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
             key.as_str(),
             "PATH" | "HOME" | "USERPROFILE" | "SSH_AUTH_SOCK" | "XDG_CONFIG_HOME" | "APPDATA"
         ) {
-            return Err("ENV_NOT_ALLOWED");
+            return Err(FailureDetail::plain("ENV_NOT_ALLOWED"));
         }
         if let Some(value) = std::env::var_os(key) {
             cmd.env(key, value);
@@ -232,13 +307,16 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
         .stderr(Stdio::null())
         .process_tree_cleanup(true)
         .spawn()
-        .map_err(|_| "SPAWN_FAILED")?
+        .map_err(|_| FailureDetail::plain("SPAWN_FAILED"))?
         .0;
-    let client = ().serve(io).await.map_err(|_| "INITIALIZE_FAILED")?;
+    let client = ().serve(io).await.map_err(|_| FailureDetail::plain("INITIALIZE_FAILED"))?;
     let status = async {
-        let tools = client.list_all_tools().await.map_err(|_| "LIST_FAILED")?;
+        let tools = client
+            .list_all_tools()
+            .await
+            .map_err(|_| FailureDetail::plain("LIST_FAILED"))?;
         if tools.len() != suite.contracts.len() {
-            return Err("CATALOG_CHANGED");
+            return Err(FailureDetail::plain("CATALOG_CHANGED"));
         }
         let mut validators = Vec::new();
         let mut compiled_cache: HashMap<String, Arc<jsonschema::Validator>> = HashMap::new();
@@ -255,37 +333,70 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
             let entry = tools
                 .iter()
                 .find(|t| t.name.as_ref() == c.tool)
-                .ok_or("TOOL_MISSING")?;
+                .ok_or_else(|| {
+                    FailureDetail::for_tool("TOOL_MISSING", &c.tool, "list_tools", Vec::new())
+                })?;
             if c.metadata_only {
                 if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(false)
                     || entry.annotations.as_ref().and_then(|a| a.destructive_hint) != Some(true)
                 {
-                    return Err("MUTATION_HINT_REQUIRED");
+                    return Err(FailureDetail::for_tool(
+                        "MUTATION_HINT_REQUIRED",
+                        &c.tool,
+                        "annotations",
+                        Vec::new(),
+                    ));
                 }
             } else if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
-                return Err("READ_ONLY_HINT_REQUIRED");
+                return Err(FailureDetail::for_tool(
+                    "READ_ONLY_HINT_REQUIRED",
+                    &c.tool,
+                    "annotations",
+                    Vec::new(),
+                ));
             }
             let input = Value::Object(entry.input_schema.as_ref().clone());
-            if c.schema.as_ref().is_some_and(|s| s != &input) {
-                return Err("SCHEMA_CHANGED");
+            if let Some(expected_schema) = c.schema.as_ref()
+                && expected_schema != &input
+            {
+                let fields = diff_field_summaries(expected_schema, &input);
+                return Err(FailureDetail::for_tool(
+                    "SCHEMA_CHANGED",
+                    &c.tool,
+                    "input_schema",
+                    fields,
+                ));
             }
-            let compiled = get_validator(&input)?;
+            let compiled = get_validator(&input).map_err(|code| {
+                FailureDetail::for_tool(code, &c.tool, "input_schema", Vec::new())
+            })?;
             if c.metadata_only {
                 continue;
             }
             if !compiled.is_valid(&Value::Object(c.arguments.clone())) {
-                return Err("INVALID_ARGUMENTS");
+                return Err(FailureDetail::for_tool(
+                    "INVALID_ARGUMENTS",
+                    &c.tool,
+                    "arguments",
+                    Vec::new(),
+                ));
             }
             validators.push((
                 c.output_schema
                     .as_ref()
                     .map(&mut get_validator)
-                    .transpose()?,
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
                 entry
                     .output_schema
                     .as_ref()
                     .map(|s| get_validator(&Value::Object(s.as_ref().clone())))
-                    .transpose()?,
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
             ));
         }
         for (c, (expected, declared)) in suite
@@ -299,23 +410,48 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
                     CallToolRequestParams::new(c.tool.clone()).with_arguments(c.arguments.clone()),
                 )
                 .await
-                .map_err(|_| "CALL_FAILED")?;
+                .map_err(|_| {
+                    FailureDetail::for_tool("CALL_FAILED", &c.tool, "call_tool", Vec::new())
+                })?;
             if response.is_error == Some(true) {
-                return Err("TOOL_ERROR");
+                return Err(FailureDetail::for_tool(
+                    "TOOL_ERROR",
+                    &c.tool,
+                    "call_tool",
+                    Vec::new(),
+                ));
             }
-            let result = response
-                .structured_content
-                .as_ref()
-                .ok_or("RESULT_MISSING")?;
-            if expected
-                .iter()
-                .chain(declared.iter())
-                .any(|v| !v.is_valid(result))
+            let result = response.structured_content.as_ref().ok_or_else(|| {
+                FailureDetail::for_tool("RESULT_MISSING", &c.tool, "result", Vec::new())
+            })?;
+            let mut schema_paths = Vec::new();
+            for v in expected.iter().chain(declared.iter()) {
+                if !v.is_valid(result) {
+                    for err in v.iter_errors(result).take(8) {
+                        let path = err.instance_path().to_string();
+                        let label = if path.is_empty() { "$".to_string() } else { path };
+                        if !schema_paths.contains(&label) {
+                            schema_paths.push(label);
+                        }
+                    }
+                    return Err(FailureDetail::for_tool(
+                        "OUTPUT_SCHEMA_CHANGED",
+                        &c.tool,
+                        "output_schema",
+                        schema_paths,
+                    ));
+                }
+            }
+            if let Some(expected_result) = c.expected.as_ref()
+                && expected_result != result
             {
-                return Err("OUTPUT_SCHEMA_CHANGED");
-            }
-            if c.expected.as_ref().is_some_and(|v| v != result) {
-                return Err("RESULT_CHANGED");
+                let fields = diff_field_summaries(expected_result, result);
+                return Err(FailureDetail::for_tool(
+                    "RESULT_CHANGED",
+                    &c.tool,
+                    "result",
+                    fields,
+                ));
             }
         }
         Ok(())
@@ -337,26 +473,49 @@ pub async fn check(
     let run = async {
         let path = match server {
             Some(p) => p,
-            None => sample().map_err(|_| "SERVER_MISSING")?,
+            None => sample().map_err(|_| FailureDetail::plain("SERVER_MISSING"))?,
         };
         let bytes = match contract {
-            Some(p) => std::fs::read(p).map_err(|_| "CONTRACT_MISSING")?,
+            Some(p) => std::fs::read(p).map_err(|_| FailureDetail::plain("CONTRACT_MISSING"))?,
             None => DEFAULT.as_bytes().to_vec(),
         };
-        let mut suite = Suite::parse(&bytes)?;
+        let mut suite = Suite::parse(&bytes).map_err(FailureDetail::plain)?;
         if let Some(p) = module {
-            let m = std::fs::read(p).map_err(|_| "MANIFEST_MISSING")?;
-            suite.bind(&serde_json::from_slice(&m).map_err(|_| "INVALID_MANIFEST")?)?;
+            let m = std::fs::read(p).map_err(|_| FailureDetail::plain("MANIFEST_MISSING"))?;
+            suite
+                .bind(&serde_json::from_slice(&m).map_err(|_| FailureDetail::plain("INVALID_MANIFEST"))?)
+                .map_err(FailureDetail::plain)?;
         } else if suite.contracts.iter().any(|c| c.metadata_only) {
-            return Err("MANIFEST_REQUIRED");
+            return Err(FailureDetail::plain("MANIFEST_REQUIRED"));
         }
-        let exe = path.canonicalize().map_err(|_| "SERVER_MISSING")?;
-        probe(&exe, &suite, env).await
+        let exe = path
+            .canonicalize()
+            .map_err(|_| FailureDetail::plain("SERVER_MISSING"))?;
+        probe_detailed(&exe, &suite, env).await
     };
     let status = timeout(Duration::from_secs(15), run)
         .await
-        .unwrap_or(Err("TIMEOUT"));
-    json!({"module":MODULE,"revision":REV,"ok":status.is_ok(),"code":status.err().unwrap_or("OK")})
+        .unwrap_or_else(|_| Err(FailureDetail::plain("TIMEOUT")));
+    match status {
+        Ok(()) => json!({"module":MODULE,"revision":REV,"ok":true,"code":"OK"}),
+        Err(fail) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("module".into(), json!(MODULE));
+            obj.insert("revision".into(), json!(REV));
+            obj.insert("ok".into(), json!(false));
+            obj.insert("code".into(), json!(fail.code));
+            if let Some(tool) = fail.tool {
+                obj.insert("failed_tool".into(), json!(tool));
+            }
+            if let Some(stage) = fail.stage {
+                obj.insert("failed_stage".into(), json!(stage));
+            }
+            if !fail.fields.is_empty() {
+                obj.insert("failed_fields".into(), json!(fail.fields));
+            }
+            Value::Object(obj)
+        }
+    }
 }
 
 /// Probe the external Serena MCP server over stdio and list its tools.
@@ -533,4 +692,18 @@ mod tests {
             .expect("should find id=2");
         assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 2);
     }
+
+    #[test]
+    fn diff_field_summaries_reports_names_and_types_without_raw_values() {
+        let expected = json!({"status": "secret_expected_token", "count": 1, "removed": true});
+        let actual = json!({"status": "secret_actual_token", "count": 1, "added": "leak"});
+        let diff = diff_field_summaries(&expected, &actual);
+        assert!(diff.iter().any(|s| s == "status: string vs string"));
+        assert!(diff.iter().any(|s| s == "removed: missing (expected boolean)"));
+        assert!(diff.iter().any(|s| s == "added: unexpected (string)"));
+        assert!(!diff.iter().any(|s| s.contains("secret_expected_token")));
+        assert!(!diff.iter().any(|s| s.contains("secret_actual_token")));
+        assert!(!diff.iter().any(|s| s.contains("leak")));
+    }
+
 }

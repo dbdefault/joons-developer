@@ -16,10 +16,9 @@ pub const URL: &str = "https://mcp.context7.com/mcp";
 #[serde(deny_unknown_fields)]
 pub struct ResolveArgs {
     /// Public library name, for example React. Never send confidential information.
-    #[serde(default, rename = "libraryName")]
+    #[serde(rename = "libraryName")]
     pub library_name: String,
     /// Public documentation question. Never send secrets, personal data or private code.
-    #[serde(default)]
     pub query: String,
 }
 
@@ -27,10 +26,9 @@ pub struct ResolveArgs {
 #[serde(deny_unknown_fields)]
 pub struct DocsArgs {
     /// Exact Context7 library ID returned by developer.context7_resolve.
-    #[serde(default, rename = "libraryId")]
+    #[serde(rename = "libraryId")]
     pub library_id: String,
     /// Public documentation question. Never send secrets, personal data or private code.
-    #[serde(default)]
     pub query: String,
     /// Optional programming language used to rank documentation examples.
     #[serde(default)]
@@ -133,11 +131,18 @@ pub async fn call(request: Request) -> CallToolResult {
     } else {
         "libraryName"
     };
-    if ["query", library_key]
-        .iter()
-        .any(|key| arguments[*key].as_str().is_none_or(|s| s.trim().is_empty()))
-    {
-        return failure("INVALID_ARGUMENTS", "validate");
+    let missing: Vec<&str> = [library_key, "query"]
+        .into_iter()
+        .filter(|key| arguments[*key].as_str().is_none_or(|s| s.trim().is_empty()))
+        .collect();
+    if !missing.is_empty() {
+        return CallToolResult::structured_error(json!({
+            "ok": false,
+            "code": "INVALID_ARGUMENTS",
+            "stage": "validate",
+            "missing_fields": missing,
+            "error": format!("missing required field(s): {}", missing.join(", "))
+        }));
     }
     let Ok(http) = http_builder().https_only(true).build() else {
         return failure("HTTP_CLIENT_FAILED", "client");
@@ -355,4 +360,40 @@ mod tests {
             assert!(!value.to_string().contains("do not echo diagnostic body"));
         }
     }
+
+    #[tokio::test]
+    async fn empty_or_partial_inputs_report_only_missing_fields_without_network_note() {
+        let both = call(Request::Resolve(ResolveArgs {
+            library_name: " ".into(),
+            query: "".into(),
+        }))
+        .await;
+        let sc = both.structured_content.as_ref().unwrap();
+        assert_eq!(sc["code"], "INVALID_ARGUMENTS");
+        assert_eq!(sc["missing_fields"], json!(["libraryName", "query"]));
+        assert!(sc.get("note").is_none());
+
+        let only_name = call(Request::Resolve(ResolveArgs {
+            library_name: "React".into(),
+            query: " ".into(),
+        }))
+        .await;
+        assert_eq!(
+            only_name.structured_content.as_ref().unwrap()["missing_fields"],
+            json!(["query"])
+        );
+
+        let only_query = call(Request::Docs(DocsArgs {
+            library_id: "".into(),
+            query: "hooks".into(),
+            language: Some("ts".into()),
+            version: None,
+        }))
+        .await;
+        assert_eq!(
+            only_query.structured_content.as_ref().unwrap()["missing_fields"],
+            json!(["libraryId"])
+        );
+    }
+
 }

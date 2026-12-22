@@ -544,6 +544,65 @@ where
     .await
 }
 
+const SERENA_MAX_PAGES: usize = 32;
+
+async fn collect_serena_tools<W, R>(
+    stdin: &mut W,
+    lines: &mut tokio::io::Lines<R>,
+    timeout_dur: std::time::Duration,
+) -> std::result::Result<(Vec<Value>, usize, bool, Option<String>), String>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let mut tools: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut req_id: u64 = 2;
+    let mut pages: usize = 0;
+    loop {
+        let req = match &cursor {
+            Some(c) => json!({"jsonrpc":"2.0","id":req_id,"method":"tools/list","params":{"cursor":c}}),
+            None => json!({"jsonrpc":"2.0","id":req_id,"method":"tools/list"}),
+        };
+        let _ = stdin.write_all(format!("{req}\n").as_bytes()).await;
+        let _ = stdin.flush().await;
+        match wait_for_jsonrpc_id(lines, req_id, timeout_dur).await {
+            Ok(Some(v)) => {
+                if let Some(a) = v["result"]["tools"].as_array() {
+                    tools.extend(
+                        a.iter()
+                            .filter_map(|t| t["name"].as_str().map(|n| json!(n))),
+                    );
+                }
+                pages += 1;
+                let next = v["result"]["nextCursor"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                match next {
+                    Some(n) => {
+                        if pages >= SERENA_MAX_PAGES || cursor.as_deref() == Some(n.as_str()) {
+                            return Ok((tools, pages, true, Some(n)));
+                        }
+                        cursor = Some(n);
+                        req_id += 1;
+                    }
+                    None => return Ok((tools, pages, false, None)),
+                }
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "stream closed before tools/list response (id={req_id})"
+                ));
+            }
+            Err(_) => {
+                return Err("no tools/list response within 30s".to_string());
+            }
+        }
+    }
+}
+
 pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut cmd = tokio::process::Command::new("serena");
@@ -574,28 +633,29 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let _ = stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
         .await;
-    let _ = stdin
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
-        .await;
-    let line = wait_for_jsonrpc_id(&mut lines, 2, std::time::Duration::from_secs(30)).await;
+    let collected = collect_serena_tools(&mut stdin, &mut lines, std::time::Duration::from_secs(30)).await;
     let _ = child.kill().await;
-    match line {
-        Ok(Some(v)) => {
-            let tools: Vec<Value> = v["result"]["tools"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|t| t["name"].as_str().map(|n| json!(n)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            json!({"ok": !tools.is_empty(), "program": "serena", "license": "GPL-3.0", "context": "ide-assistant", "tool_count": tools.len(), "tools": tools, "project": project.map(|p| p.display().to_string())})
+    match collected {
+        Ok((tools, pages, truncated, next_cursor)) => {
+            let mut out = json!({
+                "ok": !tools.is_empty(),
+                "program": "serena",
+                "license": "GPL-3.0",
+                "context": "ide-assistant",
+                "tool_count": tools.len(),
+                "tools": tools,
+                "pages": pages,
+                "complete": !truncated,
+                "project": project.map(|p| p.display().to_string())
+            });
+            if truncated {
+                out["truncated"] = json!(true);
+                out["next_cursor"] = json!(next_cursor);
+            }
+            out
         }
-        Ok(None) => {
-            json!({"ok": false, "program": "serena", "error": "stream closed before tools/list response (id=2)"})
-        }
-        Err(_) => {
-            json!({"ok": false, "program": "serena", "error": "no tools/list response within 30s"})
+        Err(msg) => {
+            json!({"ok": false, "program": "serena", "error": msg})
         }
     }
 }
@@ -604,6 +664,50 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
 mod tests {
     use super::*;
     const MULTI: &[u8] = include_bytes!("../../developer.contract.json");
+
+    #[tokio::test]
+    async fn serena_pagination_follows_next_cursor_and_flags_stuck_cursor() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let two_pages = concat!(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"find_symbol"}],"nextCursor":"p2"}}"#,
+            "
+",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"rename_symbol"}]}}"#,
+            "
+"
+        );
+        let mut sink: Vec<u8> = Vec::new();
+        let mut lines = BufReader::new(two_pages.as_bytes()).lines();
+        let (tools, pages, truncated, next_cursor) =
+            collect_serena_tools(&mut sink, &mut lines, std::time::Duration::from_secs(2))
+                .await
+                .unwrap();
+        assert_eq!(tools, vec![json!("find_symbol"), json!("rename_symbol")]);
+        assert_eq!(pages, 2);
+        assert!(!truncated);
+        assert!(next_cursor.is_none());
+        let sent = String::from_utf8(sink).unwrap();
+        assert!(sent.contains(r#""cursor":"p2""#));
+
+        let stuck = concat!(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"find_symbol"}],"nextCursor":"same"}}"#,
+            "
+",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"other"}],"nextCursor":"same"}}"#,
+            "
+"
+        );
+        let mut sink2: Vec<u8> = Vec::new();
+        let mut lines2 = BufReader::new(stuck.as_bytes()).lines();
+        let (tools2, pages2, truncated2, next2) =
+            collect_serena_tools(&mut sink2, &mut lines2, std::time::Duration::from_secs(2))
+                .await
+                .unwrap();
+        assert_eq!(tools2.len(), 2);
+        assert_eq!(pages2, 2);
+        assert!(truncated2);
+        assert_eq!(next2.as_deref(), Some("same"));
+    }
 
     #[test]
     fn mixed_requires_matching_manifest() {

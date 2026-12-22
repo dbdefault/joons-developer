@@ -124,6 +124,8 @@ struct Suite {
     #[serde(default)]
     args: Vec<String>,
     contracts: Vec<Contract>,
+    #[serde(default)]
+    cases: Vec<Contract>,
 }
 fn validator(schema: &Value) -> Result<jsonschema::Validator, Stage> {
     jsonschema::options()
@@ -141,6 +143,7 @@ impl Suite {
                 schema_version: 1,
                 args: vec![],
                 contracts: vec![serde_json::from_value(v).map_err(|_| "INVALID_CONTRACT")?],
+                cases: vec![],
             }
         };
         let mut ids = std::collections::HashSet::new();
@@ -160,6 +163,20 @@ impl Suite {
                     }
             })
         {
+            return Err("INVALID_CONTRACT");
+        }
+        let runnable_ids: std::collections::HashSet<&str> = suite
+            .contracts
+            .iter()
+            .filter(|c| !c.metadata_only)
+            .map(|c| c.tool.as_str())
+            .collect();
+        if suite.cases.iter().any(|c| {
+            c.tool.is_empty()
+                || c.metadata_only
+                || !runnable_ids.contains(c.tool.as_str())
+                || c.expected.is_some() == c.output_schema.is_some()
+        }) {
             return Err("INVALID_CONTRACT");
         }
         Ok(suite)
@@ -399,10 +416,48 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
                     })?,
             ));
         }
+        for c in &suite.cases {
+            let entry = tools
+                .iter()
+                .find(|t| t.name.as_ref() == c.tool)
+                .ok_or_else(|| {
+                    FailureDetail::for_tool("TOOL_MISSING", &c.tool, "list_tools", Vec::new())
+                })?;
+            let input = Value::Object(entry.input_schema.as_ref().clone());
+            let compiled = get_validator(&input).map_err(|code| {
+                FailureDetail::for_tool(code, &c.tool, "input_schema", Vec::new())
+            })?;
+            if !compiled.is_valid(&Value::Object(c.arguments.clone())) {
+                return Err(FailureDetail::for_tool(
+                    "INVALID_ARGUMENTS",
+                    &c.tool,
+                    "arguments",
+                    Vec::new(),
+                ));
+            }
+            validators.push((
+                c.output_schema
+                    .as_ref()
+                    .map(&mut get_validator)
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
+                entry
+                    .output_schema
+                    .as_ref()
+                    .map(|s| get_validator(&Value::Object(s.as_ref().clone())))
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
+            ));
+        }
         for (c, (expected, declared)) in suite
             .contracts
             .iter()
             .filter(|c| !c.metadata_only)
+            .chain(suite.cases.iter())
             .zip(validators)
         {
             let response = client
@@ -735,6 +790,32 @@ mod tests {
         }
         assert!(!valid.is_valid(&json!(101)));
         assert!(!valid.is_valid(&Value::Null));
+    }
+
+    #[test]
+    fn behavioral_cases_allow_multiple_inputs_per_tool_while_keeping_catalog_unique() {
+        let mut v: Value = serde_json::from_slice(MULTI).unwrap();
+        let m: Value = serde_json::from_str(include_str!("../../module.json")).unwrap();
+        let read_tool = v["contracts"][0]["tool"].clone();
+        v["cases"] = json!([
+            {
+                "tool": read_tool,
+                "arguments": {},
+                "output_schema": {"type": "object"}
+            },
+            {
+                "tool": read_tool,
+                "arguments": {},
+                "output_schema": {"type": "object"}
+            }
+        ]);
+        let mut suite = Suite::parse(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(suite.cases.len(), 2);
+        suite.bind(&m).unwrap();
+
+        // Unknown tool in behavioral cases is rejected.
+        v["cases"][0]["tool"] = json!("nonexistent.tool");
+        assert!(Suite::parse(&serde_json::to_vec(&v).unwrap()).is_err());
     }
 
     #[test]

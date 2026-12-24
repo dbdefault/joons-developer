@@ -41,6 +41,9 @@ pub fn info() -> Value {
 }
 pub fn guide(topic: Option<&str>) -> Value {
     match topic {
+        Some(t) if !matches!(t, "tools" | "grill-me") => {
+            json!({"ok":false,"error_code":"INVALID_ARGUMENT","supported_topics":["grill-me","tools"]})
+        }
         Some("tools") => {
             json!({"ok":true,"guide":"tools","when":"stuck choosing or calling a developer tool","text":include_str!("../../docs/dev-tools.md")})
         }
@@ -614,6 +617,10 @@ where
     .await
 }
 
+async fn initialized<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> bool {
+    matches!(wait_for_jsonrpc_id(lines,1,std::time::Duration::from_secs(30)).await,Ok(Some(v)) if v.get("error").is_none() && v["result"]["protocolVersion"].is_string())
+}
+
 const SERENA_MAX_PAGES: usize = 32;
 
 async fn collect_serena_tools<W, R>(
@@ -701,7 +708,10 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"joons-developer","version":"261218"}}});
     let _ = stdin.write_all(format!("{init}\n").as_bytes()).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
+    if !initialized(&mut lines).await {
+        let _ = child.kill().await;
+        return json!({"ok":false,"program":"serena","error_code":"INITIALIZE_FAILED","error":"Serena did not return a successful initialization response"});
+    }
     let _ = stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
         .await;
@@ -910,5 +920,27 @@ mod tests {
         assert!(!diff.iter().any(|s| s.contains("secret_expected_token")));
         assert!(!diff.iter().any(|s| s.contains("secret_actual_token")));
         assert!(!diff.iter().any(|s| s.contains("leak")));
+    }
+}
+
+#[test]
+fn only_known_topics_succeed() {
+    assert_eq!(guide(None)["guide"], "grill-me");
+    assert_eq!(guide(Some("tools"))["ok"], true);
+    assert_eq!(guide(Some("unknown"))["ok"], false);
+}
+#[tokio::test]
+async fn initialization_requires_success_with_matching_id() {
+    use tokio::io::AsyncBufReadExt;
+    for (reply, expected) in [
+        (
+            json!({"id":1,"result":{"protocolVersion":"2024-11-05"}}),
+            true,
+        ),
+        (json!({"id":1,"error":{"code":-32602}}), false),
+        (json!({"id":4,"result":{"protocolVersion":"bad"}}), false),
+    ] {
+        let buf = format!("{}\n{}\n", json!({"method":"notifications/message"}), reply);
+        assert_eq!(initialized(&mut buf.as_bytes().lines()).await, expected);
     }
 }

@@ -90,8 +90,7 @@ Install: `cargo install cargo-deny --locked`
 
 ### developer.serena (Serena MCP probe, read-only)
 Probe the external Serena MCP server (oraios/serena, GPL-3.0) over
-stdio with the ide-assistant context and list its tools. Optional
-project path argument.
+stdio with the ide-assistant context and list its tools. The optional project path is CLI-only. The MCP probe takes no arguments.
 Install: `uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent`
 
 ## Rules for weaker models

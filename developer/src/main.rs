@@ -196,7 +196,12 @@ impl Developer {
         annotations(read_only_hint = true)
     )]
     async fn guide_tool(&self, Parameters(a): Parameters<GuideArgs>) -> CallToolResult {
-        CallToolResult::structured(guide(a.topic.as_deref()))
+        let r = guide(a.topic.as_deref());
+        if r["ok"] == true {
+            CallToolResult::structured(r)
+        } else {
+            CallToolResult::structured_error(r)
+        }
     }
 
     #[tool(

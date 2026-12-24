@@ -196,7 +196,12 @@ impl Developer {
         annotations(read_only_hint = true)
     )]
     async fn guide_tool(&self, Parameters(a): Parameters<GuideArgs>) -> CallToolResult {
-        CallToolResult::structured(guide(a.topic.as_deref()))
+        let r = guide(a.topic.as_deref());
+        if r["ok"] == true {
+            CallToolResult::structured(r)
+        } else {
+            CallToolResult::structured_error(r)
+        }
     }
 
     #[tool(
@@ -307,21 +312,7 @@ async fn main() -> Result<ExitCode> {
                 .map(|t| {
                     let mut item = t.clone();
                     item["program"] = json!(exe);
-                    item["argv"] = json!([match t["id"].as_str() {
-                        Some("developer.info") => "doctor",
-                        Some("developer.check") => "check",
-                        Some("developer.serena") => "serena",
-                        Some("developer.guide") => "guide",
-                        Some("developer.context7_resolve") => "context7-resolve",
-                        Some("developer.context7_docs") => "context7-docs",
-                        Some("developer.generate") => "run generate",
-                        Some("developer.forecall") => "run forecall",
-                        Some("developer.promptfoo") => "run promptfoo",
-                        Some("developer.prek") => "run prek",
-                        Some("developer.nextest") => "run nextest",
-                        Some("developer.deny") => "run deny",
-                        _ => unreachable!("unknown embedded action"),
-                    }]);
+                    item["argv"] = json!(book_argv(t["id"].as_str().expect("embedded tool id"),));
                     item["confirmation"] = json!(matches!(
                         t["id"].as_str(),
                         Some(
@@ -387,4 +378,68 @@ async fn main() -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn book_argv(id: &str) -> &'static [&'static str] {
+    match id {
+        "developer.info" => &["doctor"],
+        "developer.check" => &["check"],
+        "developer.serena" => &["serena"],
+        "developer.guide" => &["guide"],
+        "developer.context7_resolve" => &["context7-resolve"],
+        "developer.context7_docs" => &["context7-docs"],
+        "developer.generate" => &["run", "generate"],
+        "developer.forecall" => &["run", "forecall"],
+        "developer.promptfoo" => &["run", "promptfoo"],
+        "developer.prek" => &["run", "prek"],
+        "developer.nextest" => &["run", "nextest"],
+        "developer.deny" => &["run", "deny"],
+        _ => unreachable!("unknown embedded action"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn book_argv_entries_parse_directly_with_cli_without_shell_splitting() {
+        let module: Value = serde_json::from_str(include_str!("../../module.json")).unwrap();
+        let tools = module["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+        for t in tools {
+            let id = t["id"].as_str().unwrap();
+            let argv = book_argv(id);
+            for arg in argv {
+                assert!(
+                    !arg.contains(' '),
+                    "book argv token for {id} must not bundle spaces: {arg:?}"
+                );
+            }
+            let mut full: Vec<&str> = vec!["joons-developer"];
+            full.extend_from_slice(argv);
+            match id {
+                "developer.context7_resolve" => {
+                    full.extend_from_slice(&["--library-name", "serde", "--query", "derive"]);
+                }
+                "developer.context7_docs" => {
+                    full.extend_from_slice(&["--library-id", "/serde/serde", "--query", "derive"]);
+                }
+                _ => {}
+            }
+            let parsed = Cli::try_parse_from(&full)
+                .unwrap_or_else(|e| panic!("CLI failed to parse book argv for {id}: {e}"));
+            if let Some(expected_tool) = id.strip_prefix("developer.").filter(|k| {
+                matches!(
+                    *k,
+                    "generate" | "forecall" | "promptfoo" | "prek" | "nextest" | "deny"
+                )
+            }) {
+                match parsed.action {
+                    Action::Run { tool, .. } => assert_eq!(tool, expected_tool),
+                    _ => panic!("expected Action::Run for {id}"),
+                }
+            }
+        }
+    }
 }

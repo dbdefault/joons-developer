@@ -4,7 +4,7 @@ Six external pure programs, wrapped transparently, plus the
 Serena probe and two anonymous Context7 documentation tools. Wrapper arguments pass through unchanged, one argv
 entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
 is missing, the error names it; install it, do not work around it.
-Program path override: `JOONS_DEVELOPER_<KEY>_CMD`.
+Program path override: `JOONS_DEVELOPER_<KEY>_CMD`. For `forecall` and `promptfoo` (default launcher: `npx`), this override replaces only the launcher executable and preserves the `npx` prefix arguments, so provide an `npx`-compatible launcher rather than a standalone CLI.
 
 ## Standard order for new-module work
 
@@ -90,8 +90,7 @@ Install: `cargo install cargo-deny --locked`
 
 ### developer.serena (Serena MCP probe, read-only)
 Probe the external Serena MCP server (oraios/serena, GPL-3.0) over
-stdio with the ide-assistant context and list its tools. Optional
-project path argument.
+stdio with the ide-assistant context and list its tools. The optional project path is CLI-only. The MCP probe takes no arguments.
 Install: `uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent`
 
 ## Rules for weaker models

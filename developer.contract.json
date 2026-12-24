@@ -6,7 +6,7 @@
   "contracts": [
     {
       "tool": "developer.context7_resolve",
-      "arguments": {},
+      "arguments": {"libraryName": "React", "query": "useState basic example"},
       "output_schema": {
         "type": "object",
         "required": ["ok", "probe", "endpoint", "upstream_tool", "result"],
@@ -21,7 +21,7 @@
     },
     {
       "tool": "developer.context7_docs",
-      "arguments": {},
+      "arguments": {"libraryId": "/facebook/react", "query": "useState basic example"},
       "output_schema": {
         "type": "object",
         "required": ["ok", "probe", "endpoint", "upstream_tool", "result"],

@@ -64,7 +64,7 @@ These are all thirteen IDs in [module.json](module.json). The annotations are in
 | `developer.forecall` | `args`, `cwd`; passes to `npx -y forecall`. | Read-only annotation; `npx`/Node required; `npx -y` can obtain a package. |
 | `developer.promptfoo` | `args`, `cwd`; passes to `npx -y promptfoo`. | Metadata-only; approval required; may call model APIs and incur external effects. |
 | `developer.prek` | `args`, `cwd`; passes to `prek`. | Metadata-only; approval required; hooks may modify files. |
-| `developer.just` | Absolute `cwd` and explicit `args` with a nonblank first argument, such as `["--list"]`. | Metadata-only. Requires approval and a trusted project. Recipes can run code and modify files. |
+| `developer.just` | Absolute `cwd` and explicit `args` with a nonblank first argument, such as `["--list"]`. | Metadata-only. Requires approval and a trusted project. The local CLI passes arguments through and does not enforce the MCP absolute working directory and first argument checks. Recipes can run code and modify files. |
 | `developer.nextest` | `args`, `cwd`; passes to `cargo nextest`. | Metadata-only; approval required; runs test code. |
 | `developer.deny` | `args`, `cwd`; passes to `cargo deny`. | Read-only annotation; cargo-deny required. |
 

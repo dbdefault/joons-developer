@@ -67,10 +67,7 @@ pub async fn run_external(
     let program = std::env::var(&env_key).unwrap_or_else(|_| program.to_string());
     let started = std::time::Instant::now();
     let mut cmd = background_async(&program);
-    cmd.args(prefix)
-        .args(args)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
+    cmd.args(prefix).args(args).stdin(Stdio::null());
     if let Some(dir) = cwd {
         if !std::path::Path::new(dir).is_dir() {
             return json!({
@@ -307,10 +304,10 @@ fn diff_field_summaries(expected: &Value, actual: &Value) -> Vec<String> {
 
 /// Keep CLI children off the interactive desktop, including redirected commands.
 fn background_async(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let command = Command::new(program);
+    let mut command = Command::new(program);
+    command.kill_on_drop(true);
     #[cfg(windows)]
     {
-        let mut command = command;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command
     }
@@ -328,7 +325,7 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
         return Err(FailureDetail::plain("SERVER_MISSING"));
     }
     let mut cmd = background_async(path);
-    cmd.env_clear().stderr(Stdio::null()).kill_on_drop(true);
+    cmd.env_clear().stderr(Stdio::null());
     cmd.args(&suite.args).env("JOONS_CONTRACT_PROBE", "1");
     for key in env {
         if !matches!(
@@ -694,6 +691,11 @@ where
             }
         }
     }
+}
+
+#[test]
+fn background_children_are_stopped_on_cancellation() {
+    assert!(background_async("serena").get_kill_on_drop());
 }
 
 /// List the tools advertised by Serena in its ide-assistant context.

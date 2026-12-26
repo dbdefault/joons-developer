@@ -251,6 +251,20 @@ fn json_type_name(v: &Value) -> &'static str {
     }
 }
 
+fn check_schema_pin(c: &Contract, input: &Value) -> Result<(), FailureDetail> {
+    if let Some(expected_schema) = c.schema.as_ref()
+        && expected_schema != input
+    {
+        let fields = diff_field_summaries(expected_schema, input);
+        return Err(FailureDetail::for_tool(
+            "SCHEMA_CHANGED",
+            &c.tool,
+            "input_schema",
+            fields,
+        ));
+    }
+    Ok(())
+}
 fn diff_field_summaries(expected: &Value, actual: &Value) -> Vec<String> {
     let mut out = Vec::new();
     match (expected, actual) {
@@ -386,17 +400,7 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
                 ));
             }
             let input = Value::Object(entry.input_schema.as_ref().clone());
-            if let Some(expected_schema) = c.schema.as_ref()
-                && expected_schema != &input
-            {
-                let fields = diff_field_summaries(expected_schema, &input);
-                return Err(FailureDetail::for_tool(
-                    "SCHEMA_CHANGED",
-                    &c.tool,
-                    "input_schema",
-                    fields,
-                ));
-            }
+            check_schema_pin(c, &input)?;
             let compiled = get_validator(&input).map_err(|code| {
                 FailureDetail::for_tool(code, &c.tool, "input_schema", Vec::new())
             })?;
@@ -437,6 +441,7 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
                     FailureDetail::for_tool("TOOL_MISSING", &c.tool, "list_tools", Vec::new())
                 })?;
             let input = Value::Object(entry.input_schema.as_ref().clone());
+            check_schema_pin(c, &input)?;
             let compiled = get_validator(&input).map_err(|code| {
                 FailureDetail::for_tool(code, &c.tool, "input_schema", Vec::new())
             })?;
@@ -892,6 +897,22 @@ mod tests {
         assert!(invalid(&v));
     }
 
+    #[test]
+    fn case_schema_pin_is_optional_but_exact() {
+        let mut s = Suite::parse(MULTI).unwrap();
+        let c = &mut s.contracts[0];
+        let actual = json!({"type":"object"});
+        c.schema = None;
+        assert!(check_schema_pin(c, &actual).is_ok());
+        c.schema = Some(actual.clone());
+        assert!(check_schema_pin(c, &actual).is_ok());
+        assert_eq!(
+            check_schema_pin(c, &json!({"type":"string"}))
+                .unwrap_err()
+                .code,
+            "SCHEMA_CHANGED"
+        );
+    }
     #[test]
     fn manifest_binds_catalog_and_launch() {
         let mut suite = Suite::parse(MULTI).unwrap();

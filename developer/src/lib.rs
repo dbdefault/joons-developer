@@ -325,7 +325,7 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
         return Err(FailureDetail::plain("SERVER_MISSING"));
     }
     let mut cmd = background_async(path);
-    cmd.env_clear().stderr(Stdio::null());
+    cmd.env_clear();
     cmd.args(&suite.args).env("JOONS_CONTRACT_PROBE", "1");
     for key in env {
         if !matches!(

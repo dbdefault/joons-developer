@@ -128,6 +128,34 @@
       }
     },
     {
+      "id": "developer.just",
+      "category": "Development/Tasks",
+      "description": "Run just recipes in a trusted project. May execute code and modify files.",
+      "metadata_only": true,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": {
+            "default": [],
+            "description": "Arguments passed to the program unchanged, one argv entry each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "default": null,
+            "description": "Working directory for the program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "id": "developer.nextest",
       "category": "Development/Test",
       "description": "Run Rust tests with cargo-nextest. Approval required.",
@@ -158,7 +186,7 @@
     {
       "id": "developer.deny",
       "category": "Development/Quality",
-      "description": "Check dependency licenses with cargo-deny. Read-only."
+      "description": "Check dependency licenses and advisories with cargo-deny. Project sources are read-only, though upstream cargo-deny check may download advisory DBs or update caches unless offline flags are passed."
     }
   ],
   "schema_version": 1,

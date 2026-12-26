@@ -6,7 +6,7 @@
   "contracts": [
     {
       "tool": "developer.context7_resolve",
-      "arguments": {},
+      "arguments": {"libraryName": "React", "query": "useState basic example"},
       "output_schema": {
         "type": "object",
         "required": ["ok", "probe", "endpoint", "upstream_tool", "result"],
@@ -21,7 +21,7 @@
     },
     {
       "tool": "developer.context7_docs",
-      "arguments": {},
+      "arguments": {"libraryId": "/facebook/react", "query": "useState basic example"},
       "output_schema": {
         "type": "object",
         "required": ["ok", "probe", "endpoint", "upstream_tool", "result"],
@@ -212,6 +212,33 @@
     },
     {
       "tool": "developer.prek",
+      "metadata_only": true,
+      "arguments": {},
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": {
+            "default": [],
+            "description": "Arguments passed to the program unchanged, one argv entry each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "default": null,
+            "description": "Working directory for the program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "tool": "developer.just",
       "metadata_only": true,
       "arguments": {},
       "schema": {

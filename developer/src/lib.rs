@@ -4,8 +4,10 @@ use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProces
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{process::Command, time::timeout};
@@ -39,6 +41,9 @@ pub fn info() -> Value {
 }
 pub fn guide(topic: Option<&str>) -> Value {
     match topic {
+        Some(t) if !matches!(t, "tools" | "grill-me") => {
+            json!({"ok":false,"error_code":"INVALID_ARGUMENT","supported_topics":["grill-me","tools"]})
+        }
         Some("tools") => {
             json!({"ok":true,"guide":"tools","when":"stuck choosing or calling a developer tool","text":include_str!("../../docs/dev-tools.md")})
         }
@@ -62,8 +67,18 @@ pub async fn run_external(
     let program = std::env::var(&env_key).unwrap_or_else(|_| program.to_string());
     let started = std::time::Instant::now();
     let mut cmd = Command::new(&program);
-    cmd.args(prefix).args(args).stdin(Stdio::null());
+    cmd.args(prefix)
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
     if let Some(dir) = cwd {
+        if !std::path::Path::new(dir).is_dir() {
+            return json!({
+                "ok": false, "program": program, "exit_code": null,
+                "phase": "cwd", "stdout": "", "stderr": "", "elapsed_ms": 0,
+                "error": format!("working directory does not exist or is not a directory: {dir}"),
+            });
+        }
         cmd.current_dir(dir);
     }
     let run = timeout(Duration::from_secs(600), cmd.output()).await;
@@ -71,7 +86,11 @@ pub async fn run_external(
     let cap = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         if text.len() > 65536 {
-            format!("{}...[truncated]", &text[..65536])
+            let mut end = 65536;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}...[truncated]", &text[..end])
         } else {
             text.into_owned()
         }
@@ -108,6 +127,8 @@ struct Suite {
     #[serde(default)]
     args: Vec<String>,
     contracts: Vec<Contract>,
+    #[serde(default)]
+    cases: Vec<Contract>,
 }
 fn validator(schema: &Value) -> Result<jsonschema::Validator, Stage> {
     jsonschema::options()
@@ -125,6 +146,7 @@ impl Suite {
                 schema_version: 1,
                 args: vec![],
                 contracts: vec![serde_json::from_value(v).map_err(|_| "INVALID_CONTRACT")?],
+                cases: vec![],
             }
         };
         let mut ids = std::collections::HashSet::new();
@@ -144,6 +166,20 @@ impl Suite {
                     }
             })
         {
+            return Err("INVALID_CONTRACT");
+        }
+        let runnable_ids: std::collections::HashSet<&str> = suite
+            .contracts
+            .iter()
+            .filter(|c| !c.metadata_only)
+            .map(|c| c.tool.as_str())
+            .collect();
+        if suite.cases.iter().any(|c| {
+            c.tool.is_empty()
+                || c.metadata_only
+                || !runnable_ids.contains(c.tool.as_str())
+                || c.expected.is_some() == c.output_schema.is_some()
+        }) {
             return Err("INVALID_CONTRACT");
         }
         Ok(suite)
@@ -170,13 +206,14 @@ impl Suite {
         {
             return Err("MANIFEST_MISMATCH");
         }
+        let tool_index: std::collections::HashMap<&str, &Value> = module["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str().map(|id| (id, t)))
+            .collect();
         for c in &self.contracts {
-            let item = module["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["id"] == c.tool)
-                .ok_or("MANIFEST_MISMATCH")?;
+            let item = *tool_index.get(c.tool.as_str()).ok_or("MANIFEST_MISMATCH")?;
             if c.metadata_only != (item["metadata_only"] == true)
                 || (c.metadata_only && c.schema.as_ref() != item.get("input_schema"))
             {
@@ -187,9 +224,92 @@ impl Suite {
         Ok(())
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FailureDetail {
+    code: Stage,
+    tool: Option<String>,
+    stage: Option<&'static str>,
+    fields: Vec<String>,
+}
+
+impl FailureDetail {
+    fn plain(code: Stage) -> Self {
+        Self {
+            code,
+            tool: None,
+            stage: None,
+            fields: Vec::new(),
+        }
+    }
+    fn for_tool(code: Stage, tool: &str, stage: &'static str, fields: Vec<String>) -> Self {
+        Self {
+            code,
+            tool: Some(tool.to_string()),
+            stage: Some(stage),
+            fields,
+        }
+    }
+}
+
+fn json_type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn diff_field_summaries(expected: &Value, actual: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    match (expected, actual) {
+        (Value::Object(exp), Value::Object(act)) => {
+            let mut keys: Vec<&str> = exp.keys().chain(act.keys()).map(String::as_str).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            for k in keys {
+                match (exp.get(k), act.get(k)) {
+                    (Some(ev), Some(av)) if ev != av => {
+                        out.push(format!(
+                            "{k}: {} vs {}",
+                            json_type_name(ev),
+                            json_type_name(av)
+                        ));
+                    }
+                    (Some(ev), None) => {
+                        out.push(format!("{k}: missing (expected {})", json_type_name(ev)));
+                    }
+                    (None, Some(av)) => {
+                        out.push(format!("{k}: unexpected ({})", json_type_name(av)));
+                    }
+                    _ => {}
+                }
+                if out.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        _ => {
+            out.push(format!(
+                "$: {} vs {}",
+                json_type_name(expected),
+                json_type_name(actual)
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
 async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> {
+    probe_detailed(path, suite, env).await.map_err(|f| f.code)
+}
+
+async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<(), FailureDetail> {
     if !path.is_file() {
-        return Err("SERVER_MISSING");
+        return Err(FailureDetail::plain("SERVER_MISSING"));
     }
     let mut cmd = Command::new(path);
     cmd.env_clear().stderr(Stdio::null()).kill_on_drop(true);
@@ -199,7 +319,7 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
             key.as_str(),
             "PATH" | "HOME" | "USERPROFILE" | "SSH_AUTH_SOCK" | "XDG_CONFIG_HOME" | "APPDATA"
         ) {
-            return Err("ENV_NOT_ALLOWED");
+            return Err(FailureDetail::plain("ENV_NOT_ALLOWED"));
         }
         if let Some(value) = std::env::var_os(key) {
             cmd.env(key, value);
@@ -215,53 +335,140 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
         .stderr(Stdio::null())
         .process_tree_cleanup(true)
         .spawn()
-        .map_err(|_| "SPAWN_FAILED")?
+        .map_err(|_| FailureDetail::plain("SPAWN_FAILED"))?
         .0;
-    let client = ().serve(io).await.map_err(|_| "INITIALIZE_FAILED")?;
+    let client = ().serve(io).await.map_err(|_| FailureDetail::plain("INITIALIZE_FAILED"))?;
     let status = async {
-        let tools = client.list_all_tools().await.map_err(|_| "LIST_FAILED")?;
+        let tools = client
+            .list_all_tools()
+            .await
+            .map_err(|_| FailureDetail::plain("LIST_FAILED"))?;
         if tools.len() != suite.contracts.len() {
-            return Err("CATALOG_CHANGED");
+            return Err(FailureDetail::plain("CATALOG_CHANGED"));
         }
         let mut validators = Vec::new();
+        let mut compiled_cache: HashMap<String, Arc<jsonschema::Validator>> = HashMap::new();
+        let mut get_validator = |schema: &Value| -> Result<Arc<jsonschema::Validator>, Stage> {
+            let key = serde_json::to_string(schema).unwrap_or_default();
+            if let Some(v) = compiled_cache.get(&key) {
+                return Ok(Arc::clone(v));
+            }
+            let v = Arc::new(validator(schema)?);
+            compiled_cache.insert(key, Arc::clone(&v));
+            Ok(v)
+        };
         for c in &suite.contracts {
             let entry = tools
                 .iter()
                 .find(|t| t.name.as_ref() == c.tool)
-                .ok_or("TOOL_MISSING")?;
+                .ok_or_else(|| {
+                    FailureDetail::for_tool("TOOL_MISSING", &c.tool, "list_tools", Vec::new())
+                })?;
             if c.metadata_only {
                 if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(false)
                     || entry.annotations.as_ref().and_then(|a| a.destructive_hint) != Some(true)
                 {
-                    return Err("MUTATION_HINT_REQUIRED");
+                    return Err(FailureDetail::for_tool(
+                        "MUTATION_HINT_REQUIRED",
+                        &c.tool,
+                        "annotations",
+                        Vec::new(),
+                    ));
                 }
             } else if entry.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
-                return Err("READ_ONLY_HINT_REQUIRED");
+                return Err(FailureDetail::for_tool(
+                    "READ_ONLY_HINT_REQUIRED",
+                    &c.tool,
+                    "annotations",
+                    Vec::new(),
+                ));
             }
             let input = Value::Object(entry.input_schema.as_ref().clone());
-            if c.schema.as_ref().is_some_and(|s| s != &input) {
-                return Err("SCHEMA_CHANGED");
+            if let Some(expected_schema) = c.schema.as_ref()
+                && expected_schema != &input
+            {
+                let fields = diff_field_summaries(expected_schema, &input);
+                return Err(FailureDetail::for_tool(
+                    "SCHEMA_CHANGED",
+                    &c.tool,
+                    "input_schema",
+                    fields,
+                ));
             }
-            let compiled = validator(&input)?;
+            let compiled = get_validator(&input).map_err(|code| {
+                FailureDetail::for_tool(code, &c.tool, "input_schema", Vec::new())
+            })?;
             if c.metadata_only {
                 continue;
             }
             if !compiled.is_valid(&Value::Object(c.arguments.clone())) {
-                return Err("INVALID_ARGUMENTS");
+                return Err(FailureDetail::for_tool(
+                    "INVALID_ARGUMENTS",
+                    &c.tool,
+                    "arguments",
+                    Vec::new(),
+                ));
             }
             validators.push((
-                c.output_schema.as_ref().map(validator).transpose()?,
+                c.output_schema
+                    .as_ref()
+                    .map(&mut get_validator)
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
                 entry
                     .output_schema
                     .as_ref()
-                    .map(|s| validator(&Value::Object(s.as_ref().clone())))
-                    .transpose()?,
+                    .map(|s| get_validator(&Value::Object(s.as_ref().clone())))
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
+            ));
+        }
+        for c in &suite.cases {
+            let entry = tools
+                .iter()
+                .find(|t| t.name.as_ref() == c.tool)
+                .ok_or_else(|| {
+                    FailureDetail::for_tool("TOOL_MISSING", &c.tool, "list_tools", Vec::new())
+                })?;
+            let input = Value::Object(entry.input_schema.as_ref().clone());
+            let compiled = get_validator(&input).map_err(|code| {
+                FailureDetail::for_tool(code, &c.tool, "input_schema", Vec::new())
+            })?;
+            if !compiled.is_valid(&Value::Object(c.arguments.clone())) {
+                return Err(FailureDetail::for_tool(
+                    "INVALID_ARGUMENTS",
+                    &c.tool,
+                    "arguments",
+                    Vec::new(),
+                ));
+            }
+            validators.push((
+                c.output_schema
+                    .as_ref()
+                    .map(&mut get_validator)
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
+                entry
+                    .output_schema
+                    .as_ref()
+                    .map(|s| get_validator(&Value::Object(s.as_ref().clone())))
+                    .transpose()
+                    .map_err(|code| {
+                        FailureDetail::for_tool(code, &c.tool, "output_schema", Vec::new())
+                    })?,
             ));
         }
         for (c, (expected, declared)) in suite
             .contracts
             .iter()
             .filter(|c| !c.metadata_only)
+            .chain(suite.cases.iter())
             .zip(validators)
         {
             let response = client
@@ -269,23 +476,52 @@ async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> 
                     CallToolRequestParams::new(c.tool.clone()).with_arguments(c.arguments.clone()),
                 )
                 .await
-                .map_err(|_| "CALL_FAILED")?;
+                .map_err(|_| {
+                    FailureDetail::for_tool("CALL_FAILED", &c.tool, "call_tool", Vec::new())
+                })?;
             if response.is_error == Some(true) {
-                return Err("TOOL_ERROR");
+                return Err(FailureDetail::for_tool(
+                    "TOOL_ERROR",
+                    &c.tool,
+                    "call_tool",
+                    Vec::new(),
+                ));
             }
-            let result = response
-                .structured_content
-                .as_ref()
-                .ok_or("RESULT_MISSING")?;
-            if expected
-                .iter()
-                .chain(declared.iter())
-                .any(|v| !v.is_valid(result))
+            let result = response.structured_content.as_ref().ok_or_else(|| {
+                FailureDetail::for_tool("RESULT_MISSING", &c.tool, "result", Vec::new())
+            })?;
+            let mut schema_paths = Vec::new();
+            for v in expected.iter().chain(declared.iter()) {
+                if !v.is_valid(result) {
+                    for err in v.iter_errors(result).take(8) {
+                        let path = err.instance_path().to_string();
+                        let label = if path.is_empty() {
+                            "$".to_string()
+                        } else {
+                            path
+                        };
+                        if !schema_paths.contains(&label) {
+                            schema_paths.push(label);
+                        }
+                    }
+                    return Err(FailureDetail::for_tool(
+                        "OUTPUT_SCHEMA_CHANGED",
+                        &c.tool,
+                        "output_schema",
+                        schema_paths,
+                    ));
+                }
+            }
+            if let Some(expected_result) = c.expected.as_ref()
+                && expected_result != result
             {
-                return Err("OUTPUT_SCHEMA_CHANGED");
-            }
-            if c.expected.as_ref().is_some_and(|v| v != result) {
-                return Err("RESULT_CHANGED");
+                let fields = diff_field_summaries(expected_result, result);
+                return Err(FailureDetail::for_tool(
+                    "RESULT_CHANGED",
+                    &c.tool,
+                    "result",
+                    fields,
+                ));
             }
         }
         Ok(())
@@ -307,32 +543,153 @@ pub async fn check(
     let run = async {
         let path = match server {
             Some(p) => p,
-            None => sample().map_err(|_| "SERVER_MISSING")?,
+            None => sample().map_err(|_| FailureDetail::plain("SERVER_MISSING"))?,
         };
         let bytes = match contract {
-            Some(p) => std::fs::read(p).map_err(|_| "CONTRACT_MISSING")?,
+            Some(p) => std::fs::read(p).map_err(|_| FailureDetail::plain("CONTRACT_MISSING"))?,
             None => DEFAULT.as_bytes().to_vec(),
         };
-        let mut suite = Suite::parse(&bytes)?;
+        let mut suite = Suite::parse(&bytes).map_err(FailureDetail::plain)?;
         if let Some(p) = module {
-            let m = std::fs::read(p).map_err(|_| "MANIFEST_MISSING")?;
-            suite.bind(&serde_json::from_slice(&m).map_err(|_| "INVALID_MANIFEST")?)?;
+            let m = std::fs::read(p).map_err(|_| FailureDetail::plain("MANIFEST_MISSING"))?;
+            suite
+                .bind(
+                    &serde_json::from_slice(&m)
+                        .map_err(|_| FailureDetail::plain("INVALID_MANIFEST"))?,
+                )
+                .map_err(FailureDetail::plain)?;
         } else if suite.contracts.iter().any(|c| c.metadata_only) {
-            return Err("MANIFEST_REQUIRED");
+            return Err(FailureDetail::plain("MANIFEST_REQUIRED"));
         }
-        let exe = path.canonicalize().map_err(|_| "SERVER_MISSING")?;
-        probe(&exe, &suite, env).await
+        let exe = path
+            .canonicalize()
+            .map_err(|_| FailureDetail::plain("SERVER_MISSING"))?;
+        probe_detailed(&exe, &suite, env).await
     };
     let status = timeout(Duration::from_secs(15), run)
         .await
-        .unwrap_or(Err("TIMEOUT"));
-    json!({"module":MODULE,"revision":REV,"ok":status.is_ok(),"code":status.err().unwrap_or("OK")})
+        .unwrap_or_else(|_| Err(FailureDetail::plain("TIMEOUT")));
+    match status {
+        Ok(()) => json!({"module":MODULE,"revision":REV,"ok":true,"code":"OK"}),
+        Err(fail) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("module".into(), json!(MODULE));
+            obj.insert("revision".into(), json!(REV));
+            obj.insert("ok".into(), json!(false));
+            obj.insert("code".into(), json!(fail.code));
+            if let Some(tool) = fail.tool {
+                obj.insert("failed_tool".into(), json!(tool));
+            }
+            if let Some(stage) = fail.stage {
+                obj.insert("failed_stage".into(), json!(stage));
+            }
+            if !fail.fields.is_empty() {
+                obj.insert("failed_fields".into(), json!(fail.fields));
+            }
+            Value::Object(obj)
+        }
+    }
 }
 
-/// Probe the external Serena MCP server over stdio and list its tools.
-/// Serena (oraios/serena, GPL-3.0) is a pure external program: this wrapper
-/// only starts it with the ide-assistant context (no file/shell tools) and
-/// returns its tool list unchanged.
+async fn wait_for_jsonrpc_id<R>(
+    lines: &mut tokio::io::Lines<R>,
+    expected_id: u64,
+    timeout_dur: std::time::Duration,
+) -> std::result::Result<Option<Value>, tokio::time::error::Elapsed>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    tokio::time::timeout(timeout_dur, async {
+        while let Ok(Some(text)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if v.get("id").and_then(Value::as_u64) == Some(expected_id) {
+                return Some(v);
+            }
+        }
+        None
+    })
+    .await
+}
+
+async fn initialized<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> bool {
+    matches!(wait_for_jsonrpc_id(lines,1,std::time::Duration::from_secs(30)).await,Ok(Some(v)) if v.get("error").is_none() && v["result"]["protocolVersion"].is_string())
+}
+
+const SERENA_MAX_PAGES: usize = 32;
+
+async fn collect_serena_tools<W, R>(
+    stdin: &mut W,
+    lines: &mut tokio::io::Lines<R>,
+    timeout_dur: std::time::Duration,
+) -> std::result::Result<(Vec<Value>, usize, bool, Option<String>), String>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let mut tools: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut req_id: u64 = 2;
+    let mut pages: usize = 0;
+    loop {
+        let req = match &cursor {
+            Some(c) => {
+                json!({"jsonrpc":"2.0","id":req_id,"method":"tools/list","params":{"cursor":c}})
+            }
+            None => json!({"jsonrpc":"2.0","id":req_id,"method":"tools/list"}),
+        };
+        let _ = stdin.write_all(format!("{req}\n").as_bytes()).await;
+        let _ = stdin.flush().await;
+        match wait_for_jsonrpc_id(lines, req_id, timeout_dur).await {
+            Ok(Some(v)) => {
+                if v.get("error").is_some()
+                    || v["result"]
+                        .get("nextCursor")
+                        .is_some_and(|c| !c.is_string() && !c.is_null())
+                {
+                    return Err(format!("invalid tools/list page (id={req_id})"));
+                }
+                let page = v["result"]["tools"]
+                    .as_array()
+                    .ok_or_else(|| format!("missing tools/list array (id={req_id})"))?;
+                for item in page {
+                    let name = item["name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| format!("missing tool name (id={req_id})"))?;
+                    tools.push(json!(name));
+                }
+                pages += 1;
+                let next = v["result"]["nextCursor"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                match next {
+                    Some(n) => {
+                        if pages >= SERENA_MAX_PAGES || cursor.as_deref() == Some(n.as_str()) {
+                            return Ok((tools, pages, true, Some(n)));
+                        }
+                        cursor = Some(n);
+                        req_id += 1;
+                    }
+                    None => return Ok((tools, pages, false, None)),
+                }
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "stream closed before tools/list response (id={req_id})"
+                ));
+            }
+            Err(_) => {
+                return Err("no tools/list response within 30s".to_string());
+            }
+        }
+    }
+}
+
+/// List the tools advertised by Serena in its ide-assistant context.
 pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut cmd = tokio::process::Command::new("serena");
@@ -359,30 +716,37 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"joons-developer","version":"261218"}}});
     let _ = stdin.write_all(format!("{init}\n").as_bytes()).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
+    if !initialized(&mut lines).await {
+        let _ = child.kill().await;
+        return json!({"ok":false,"program":"serena","error_code":"INITIALIZE_FAILED","error":"Serena did not return a successful initialization response"});
+    }
     let _ = stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
         .await;
-    let _ = stdin
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
-        .await;
-    let line = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line()).await;
+    let collected =
+        collect_serena_tools(&mut stdin, &mut lines, std::time::Duration::from_secs(30)).await;
     let _ = child.kill().await;
-    match line {
-        Ok(Ok(Some(text))) => {
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let tools: Vec<Value> = v["result"]["tools"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|t| t["name"].as_str().map(|n| json!(n)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            json!({"ok": !tools.is_empty(), "program": "serena", "license": "GPL-3.0", "context": "ide-assistant", "tool_count": tools.len(), "tools": tools, "project": project.map(|p| p.display().to_string())})
+    match collected {
+        Ok((tools, pages, truncated, next_cursor)) => {
+            let mut out = json!({
+                "ok": !tools.is_empty(),
+                "program": "serena",
+                "license": "GPL-3.0",
+                "context": "ide-assistant",
+                "tool_count": tools.len(),
+                "tools": tools,
+                "pages": pages,
+                "complete": !truncated,
+                "project": project.map(|p| p.display().to_string())
+            });
+            if truncated {
+                out["truncated"] = json!(true);
+                out["next_cursor"] = json!(next_cursor);
+            }
+            out
         }
-        _ => {
-            json!({"ok": false, "program": "serena", "error": "no tools/list response within 30s"})
+        Err(msg) => {
+            json!({"ok": false, "program": "serena", "error": msg})
         }
     }
 }
@@ -391,6 +755,71 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
 mod tests {
     use super::*;
     const MULTI: &[u8] = include_bytes!("../../developer.contract.json");
+
+    #[tokio::test]
+    async fn serena_pagination_follows_next_cursor_and_flags_stuck_cursor() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let two_pages = concat!(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"find_symbol"}],"nextCursor":"p2"}}"#,
+            "
+",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"rename_symbol"}]}}"#,
+            "
+"
+        );
+        let mut sink: Vec<u8> = Vec::new();
+        let mut lines = BufReader::new(two_pages.as_bytes()).lines();
+        let (tools, pages, truncated, next_cursor) =
+            collect_serena_tools(&mut sink, &mut lines, std::time::Duration::from_secs(2))
+                .await
+                .unwrap();
+        assert_eq!(tools, vec![json!("find_symbol"), json!("rename_symbol")]);
+        assert_eq!(pages, 2);
+        assert!(!truncated);
+        assert!(next_cursor.is_none());
+        let sent = String::from_utf8(sink).unwrap();
+        assert!(sent.contains(r#""cursor":"p2""#));
+
+        for bad in [
+            json!({"error":{"code":-32603}}),
+            json!({"result":{}}),
+            json!({"result":{"tools":[{}]}}),
+            json!({"result":{"tools":[],"nextCursor":true}}),
+        ] {
+            let mut page = bad;
+            page["id"] = json!(3);
+            page["jsonrpc"] = json!("2.0");
+            let stream = format!("{}\n{}\n", two_pages.lines().next().unwrap(), page);
+            let mut broken = BufReader::new(stream.as_bytes()).lines();
+            assert!(
+                collect_serena_tools(
+                    &mut Vec::new(),
+                    &mut broken,
+                    std::time::Duration::from_secs(2)
+                )
+                .await
+                .is_err()
+            );
+        }
+        let stuck = concat!(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"find_symbol"}],"nextCursor":"same"}}"#,
+            "
+",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"other"}],"nextCursor":"same"}}"#,
+            "
+"
+        );
+        let mut sink2: Vec<u8> = Vec::new();
+        let mut lines2 = BufReader::new(stuck.as_bytes()).lines();
+        let (tools2, pages2, truncated2, next2) =
+            collect_serena_tools(&mut sink2, &mut lines2, std::time::Duration::from_secs(2))
+                .await
+                .unwrap();
+        assert_eq!(tools2.len(), 2);
+        assert_eq!(pages2, 2);
+        assert!(truncated2);
+        assert_eq!(next2.as_deref(), Some("same"));
+    }
 
     #[test]
     fn mixed_requires_matching_manifest() {
@@ -418,6 +847,32 @@ mod tests {
         }
         assert!(!valid.is_valid(&json!(101)));
         assert!(!valid.is_valid(&Value::Null));
+    }
+
+    #[test]
+    fn behavioral_cases_allow_multiple_inputs_per_tool_while_keeping_catalog_unique() {
+        let mut v: Value = serde_json::from_slice(MULTI).unwrap();
+        let m: Value = serde_json::from_str(include_str!("../../module.json")).unwrap();
+        let read_tool = v["contracts"][0]["tool"].clone();
+        v["cases"] = json!([
+            {
+                "tool": read_tool,
+                "arguments": {},
+                "output_schema": {"type": "object"}
+            },
+            {
+                "tool": read_tool,
+                "arguments": {},
+                "output_schema": {"type": "object"}
+            }
+        ]);
+        let mut suite = Suite::parse(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(suite.cases.len(), 2);
+        suite.bind(&m).unwrap();
+
+        // Unknown tool in behavioral cases is rejected.
+        v["cases"][0]["tool"] = json!("nonexistent.tool");
+        assert!(Suite::parse(&serde_json::to_vec(&v).unwrap()).is_err());
     }
 
     #[test]
@@ -463,5 +918,58 @@ mod tests {
             probe(Path::new(""), &suite, &[]).await,
             Err("SERVER_MISSING")
         );
+    }
+
+    #[tokio::test]
+    async fn wait_for_jsonrpc_id_skips_progress_notifications() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let stream = concat!(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"a\"},{\"name\":\"b\"}]}}\n"
+        );
+        let mut lines = BufReader::new(stream.as_bytes()).lines();
+        let resp = wait_for_jsonrpc_id(&mut lines, 2, std::time::Duration::from_secs(2))
+            .await
+            .expect("should not time out")
+            .expect("should find id=2");
+        assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn diff_field_summaries_reports_names_and_types_without_raw_values() {
+        let expected = json!({"status": "secret_expected_token", "count": 1, "removed": true});
+        let actual = json!({"status": "secret_actual_token", "count": 1, "added": "leak"});
+        let diff = diff_field_summaries(&expected, &actual);
+        assert!(diff.iter().any(|s| s == "status: string vs string"));
+        assert!(
+            diff.iter()
+                .any(|s| s == "removed: missing (expected boolean)")
+        );
+        assert!(diff.iter().any(|s| s == "added: unexpected (string)"));
+        assert!(!diff.iter().any(|s| s.contains("secret_expected_token")));
+        assert!(!diff.iter().any(|s| s.contains("secret_actual_token")));
+        assert!(!diff.iter().any(|s| s.contains("leak")));
+    }
+}
+
+#[test]
+fn only_known_topics_succeed() {
+    assert_eq!(guide(None)["guide"], "grill-me");
+    assert_eq!(guide(Some("tools"))["ok"], true);
+    assert_eq!(guide(Some("unknown"))["ok"], false);
+}
+#[tokio::test]
+async fn initialization_requires_success_with_matching_id() {
+    use tokio::io::AsyncBufReadExt;
+    for (reply, expected) in [
+        (
+            json!({"id":1,"result":{"protocolVersion":"2024-11-05"}}),
+            true,
+        ),
+        (json!({"id":1,"error":{"code":-32602}}), false),
+        (json!({"id":4,"result":{"protocolVersion":"bad"}}), false),
+    ] {
+        let buf = format!("{}\n{}\n", json!({"method":"notifications/message"}), reply);
+        assert_eq!(initialized(&mut buf.as_bytes().lines()).await, expected);
     }
 }

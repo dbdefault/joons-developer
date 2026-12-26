@@ -1,10 +1,10 @@
 # Developer tools guide
 
-Six external pure programs, wrapped transparently, plus the
+Seven external pure programs, wrapped transparently, plus the
 Serena probe and two anonymous Context7 documentation tools. Wrapper arguments pass through unchanged, one argv
 entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
 is missing, the error names it; install it, do not work around it.
-Program path override: `JOONS_DEVELOPER_<KEY>_CMD`.
+Program path override: `JOONS_DEVELOPER_<KEY>_CMD`. For `forecall` and `promptfoo` (default launcher: `npx`), this override replaces only the launcher executable and preserves the `npx` prefix arguments, so provide an `npx`-compatible launcher rather than a standalone CLI.
 
 ## Standard order for new-module work
 
@@ -50,8 +50,7 @@ Existing local tools do not contact Context7.
 
 `JOONS_CONTRACT_PROBE=1` returns an explicitly marked synthetic result before
 creating an HTTP client; it proves offline compatibility, not live availability.
-For compatibility with offline empty-object probes, fields default to empty
-strings in the advertised schema; nonempty values are required for live calls.
+Supply the required strings even for offline probes. Use `{"libraryName":"React","query":"useState"}` for resolve and `{"libraryId":"/facebook/react","query":"useState"}` for docs.
 CLI equivalents: `context7-resolve --library-name React --query "useState basic example"`
 and `context7-docs --library-id ID --query "useState basic example"`.
 The docs CLI also accepts `--language LANGUAGE` and `--version VERSION`.
@@ -84,14 +83,16 @@ Example args: `["run", "--locked"]` with cwd = repo root.
 Install: `cargo install cargo-nextest --locked`
 
 ### developer.deny (cargo-deny, read-only)
-Dependency license, duplicate and advisory checks.
+Dependency license, duplicate and advisory checks. This command may fetch advisory data and write to its cache even though it leaves project sources unchanged.
 Example args: `["check"]` with cwd = repo root.
 Install: `cargo install cargo-deny --locked`
 
 ### developer.serena (Serena MCP probe, read-only)
 Probe the external Serena MCP server (oraios/serena, GPL-3.0) over
-stdio with the ide-assistant context and list its tools. Optional
-project path argument.
+stdio with the ide-assistant context. The probe lists the tools advertised by
+the installed Serena version, which may include file-editing tools. It does
+not invoke them. The optional project path is CLI-only. The MCP probe takes
+no arguments.
 Install: `uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent`
 
 ## Rules for weaker models
@@ -101,3 +102,12 @@ Install: `uv tool install --python 3.12 --from git+https://github.com/oraios/ser
 - A non-zero exit code means stop and report, not retry blindly.
 - Never invent flags. If unsure, run the tool with `["--help"]` first
   (read-only tools) or ask.
+
+
+### developer.just (write)
+
+Install [just](https://github.com/casey/just) on the selected computer. Use an absolute project directory on that computer and one argument per array entry. Only run trusted justfiles. Even listing recipes may evaluate project settings.
+
+- List recipes with `{"cwd":"/work/project","args":["--list"]}`.
+- Run a recipe with `{"cwd":"/work/project","args":["check"]}`.
+- Override the executable with `JOONS_DEVELOPER_JUST_CMD` if necessary.

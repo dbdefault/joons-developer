@@ -72,9 +72,13 @@ fn failure(code: &str, stage: &str) -> CallToolResult {
     }))
 }
 
-fn wrap(name: &str, result: CallToolResult) -> CallToolResult {
+fn wrap(name: &str, result: CallToolResult, probe: bool) -> CallToolResult {
     let failed = result.is_error == Some(true);
-    let value = json!({"ok": !failed, "endpoint": URL, "upstream_tool": name, "result": result});
+    let mut value =
+        json!({"ok": !failed, "endpoint": URL, "upstream_tool": name, "result": result});
+    if probe {
+        value["probe"] = json!(true);
+    }
     if failed {
         CallToolResult::structured_error(value)
     } else {
@@ -83,14 +87,13 @@ fn wrap(name: &str, result: CallToolResult) -> CallToolResult {
 }
 
 fn probe(name: &str) -> CallToolResult {
-    let mut result = wrap(
+    wrap(
         name,
         CallToolResult::structured(json!({
             "synthetic": true, "note": "isolated contract probe; no HTTP request"
         })),
-    );
-    result.structured_content.as_mut().unwrap()["probe"] = json!(true);
-    result
+        true,
+    )
 }
 
 fn http_builder() -> reqwest::ClientBuilder {
@@ -116,7 +119,7 @@ async fn execute(
         .await;
     let _ = client.cancel().await;
     match response {
-        Ok(result) => wrap(name, result),
+        Ok(result) => wrap(name, result, false),
         Err(_) => failure("UPSTREAM_UNAVAILABLE", "call"),
     }
 }
@@ -224,6 +227,10 @@ mod tests {
     #[test]
     fn offline_probe_is_explicit_and_preserves_result_envelope() {
         let result = probe("query-docs");
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.content[0].as_text().unwrap().text).unwrap(),
+            *result.structured_content.as_ref().unwrap()
+        );
         let value = result.structured_content.unwrap();
         assert_eq!(value["ok"], true);
         assert_eq!(value["probe"], true);
@@ -344,6 +351,7 @@ mod tests {
             );
             assert_eq!(response.is_error == Some(true), is_error);
             let value = response.structured_content.unwrap();
+            assert!(value.get("probe").is_none());
             assert_eq!(value["ok"], !is_error);
             assert_eq!(value["result"], upstream);
         }

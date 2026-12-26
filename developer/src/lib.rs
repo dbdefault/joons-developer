@@ -983,6 +983,10 @@ mod tests {
 fn only_known_topics_succeed() {
     assert_eq!(guide(None)["guide"], "grill-me");
     assert_eq!(guide(Some("tools"))["ok"], true);
+    let text = guide(Some("tools"))["text"].as_str().unwrap().to_owned();
+    for term in ["ok:true", "exit_code:0", "null", "probe"] {
+        assert!(text.contains(term), "{term}");
+    }
     assert_eq!(guide(Some("unknown"))["ok"], false);
 }
 #[tokio::test]

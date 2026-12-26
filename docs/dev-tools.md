@@ -99,7 +99,10 @@ Install: `uv tool install --python 3.12 --from git+https://github.com/oraios/ser
 
 - Read the short tool description first. Read this guide only when stuck.
 - One tool at a time. Read its exit code before the next step.
-- A non-zero exit code means stop and report, not retry blindly.
+- Count a real command as successful only with `ok:true` and `exit_code:0`.
+  Stop and report a nonzero, null or missing exit code. Check for a timeout
+  or launch failure before retrying. An isolated probe does not run the
+  command and cannot establish success.
 - Never invent flags. If unsure, run the tool with `["--help"]` first
   (read-only tools) or ask.
 

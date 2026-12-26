@@ -66,7 +66,7 @@ pub async fn run_external(
     let env_key = format!("JOONS_DEVELOPER_{}_CMD", key.to_ascii_uppercase());
     let program = std::env::var(&env_key).unwrap_or_else(|_| program.to_string());
     let started = std::time::Instant::now();
-    let mut cmd = Command::new(&program);
+    let mut cmd = background_async(&program);
     cmd.args(prefix)
         .args(args)
         .stdin(Stdio::null())
@@ -302,6 +302,19 @@ fn diff_field_summaries(expected: &Value, actual: &Value) -> Vec<String> {
     out
 }
 
+/// Keep CLI children off the interactive desktop, including redirected commands.
+fn background_async(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let command = Command::new(program);
+    #[cfg(windows)]
+    {
+        let mut command = command;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+    }
+    #[cfg(not(windows))]
+    command
+}
+
 #[cfg(test)]
 async fn probe(path: &Path, suite: &Suite, env: &[String]) -> Result<(), Stage> {
     probe_detailed(path, suite, env).await.map_err(|f| f.code)
@@ -311,7 +324,7 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
     if !path.is_file() {
         return Err(FailureDetail::plain("SERVER_MISSING"));
     }
-    let mut cmd = Command::new(path);
+    let mut cmd = background_async(path);
     cmd.env_clear().stderr(Stdio::null()).kill_on_drop(true);
     cmd.args(&suite.args).env("JOONS_CONTRACT_PROBE", "1");
     for key in env {
@@ -692,7 +705,7 @@ where
 /// List the tools advertised by Serena in its ide-assistant context.
 pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mut cmd = tokio::process::Command::new("serena");
+    let mut cmd = background_async("serena");
     cmd.args([
         "start-mcp-server",
         "--context",

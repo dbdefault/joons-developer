@@ -189,29 +189,18 @@ impl Suite {
         if !validator(&schema)?.is_valid(module) {
             return Err("INVALID_MANIFEST");
         }
-        let ids: std::collections::HashSet<_> = module["tools"]
-            .as_array()
-            .unwrap()
+        let tools = module["tools"].as_array().unwrap();
+        let tool_index: std::collections::HashMap<&str, &Value> = tools
             .iter()
-            .map(|t| t["id"].as_str().unwrap())
+            .map(|t| (t["id"].as_str().unwrap(), t))
             .collect();
         let args: Vec<String> = serde_json::from_value(module["args"].clone()).unwrap();
-        if ids.len() != module["tools"].as_array().unwrap().len()
-            || ids.len() != self.contracts.len()
-            || self
-                .contracts
-                .iter()
-                .any(|c| !ids.contains(c.tool.as_str()))
+        if tool_index.len() != tools.len()
+            || tool_index.len() != self.contracts.len()
             || (!self.args.is_empty() && self.args != args)
         {
             return Err("MANIFEST_MISMATCH");
         }
-        let tool_index: std::collections::HashMap<&str, &Value> = module["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t["id"].as_str().map(|id| (id, t)))
-            .collect();
         for c in &self.contracts {
             let item = *tool_index.get(c.tool.as_str()).ok_or("MANIFEST_MISMATCH")?;
             if c.metadata_only != (item["metadata_only"] == true)
@@ -911,6 +900,8 @@ mod tests {
         suite.args = vec!["other".into()];
         assert_eq!(suite.bind(&m), Err("MANIFEST_MISMATCH"));
         suite.args.clear();
+        m["tools"][1]["id"] = m["tools"][0]["id"].clone();
+        assert_eq!(suite.bind(&m), Err("MANIFEST_MISMATCH"));
         m["tools"][1]["id"] = json!("unknown.read");
         assert_eq!(suite.bind(&m), Err("MANIFEST_MISMATCH"));
     }

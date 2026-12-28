@@ -13,6 +13,7 @@ use std::{
 use tokio::{process::Command, time::timeout};
 
 pub mod context7;
+pub mod programs;
 
 const REV: &str = "261218";
 const MODULE: &str = "JOONS Developer 261218";
@@ -101,6 +102,7 @@ pub async fn run_external(
         }),
         Ok(Err(e)) => json!({
             "ok": false, "program": program, "exit_code": null,
+            "status": "not_installed", "error_code": "NOT_CONFIGURED",
             "stdout": "", "stderr": "", "elapsed_ms": elapsed_ms,
             "error": format!("{program} is not installed or not runnable: {e}. See developer.guide topic=tools for install commands."),
         }),
@@ -538,6 +540,26 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
 pub async fn report(server: Option<PathBuf>, contract: Option<PathBuf>) -> Value {
     check(server, contract, None, &[]).await
 }
+
+/// MCP `developer.check`: bundled sample contract plus stock program availability.
+/// Isolated contract probes keep the historical sample-only OK/error shape.
+pub async fn module_check() -> Value {
+    if std::env::var("JOONS_CONTRACT_PROBE").as_deref() == Ok("1") {
+        return report(None, None).await;
+    }
+    let mut sample = report(None, None).await;
+    let avail = programs::availability();
+    sample["programs"] = avail["programs"].clone();
+    sample["missing"] = avail["missing"].clone();
+    if sample["ok"] == true && avail["ready"] != true {
+        sample["ok"] = json!(false);
+        sample["code"] = json!("NOT_CONFIGURED");
+        sample["error"] = json!(
+            "One or more external developer programs are missing or incompatible on this computer."
+        );
+    }
+    sample
+}
 pub async fn check(
     server: Option<PathBuf>,
     contract: Option<PathBuf>,
@@ -718,7 +740,7 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            return json!({"ok": false, "program": "serena", "tool_count": 0, "tools": [], "error": format!("serena is not installed or not on PATH: {e}"), "install": "uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent"});
+            return json!({"ok": false, "program": "serena", "status": "not_installed", "error_code": "NOT_CONFIGURED", "tool_count": 0, "tools": [], "error": format!("serena is not installed or not on PATH: {e}"), "install": "uv tool install --python 3.12 --from git+https://github.com/oraios/serena serena-agent"});
         }
     };
     let mut stdin = child.stdin.take().expect("stdin");
@@ -976,6 +998,27 @@ mod tests {
         assert!(!diff.iter().any(|s| s.contains("secret_expected_token")));
         assert!(!diff.iter().any(|s| s.contains("secret_actual_token")));
         assert!(!diff.iter().any(|s| s.contains("leak")));
+    }
+}
+
+#[tokio::test]
+async fn module_check_does_not_hide_missing_programs() {
+    if std::env::var("JOONS_CONTRACT_PROBE").as_deref() == Ok("1") {
+        return;
+    }
+    let result = module_check().await;
+    assert!(result.get("programs").is_some(), "{result}");
+    for name in ["serena", "nextest", "prek", "generate", "deny", "promptfoo"] {
+        let status = result["programs"][name]["status"].as_str().unwrap_or("");
+        assert!(
+            matches!(status, "found" | "not_installed" | "incompatible"),
+            "{name} status {status} in {result}"
+        );
+    }
+    let missing = result["missing"].as_array().cloned().unwrap_or_default();
+    if !missing.is_empty() {
+        assert_eq!(result["ok"], false, "{result}");
+        assert_ne!(result["code"], "OK", "{result}");
     }
 }
 

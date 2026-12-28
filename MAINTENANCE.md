@@ -19,7 +19,7 @@ Install Git, Rust supporting edition 2024, Cargo and a native linker. In a trust
 ./target/release/joons-developer serve
 ```
 
-`doctor` reports platform and example availability. The default `check` starts the example over stdio, lists its tools and calls `sample.read` with `{"key":"demo"}`; the synthetic record contains `JOONS 3.0`. Success reports `module`, `revision`, `ok` and `code`; failed checks exit 1 and invalid CLI arguments exit 2. `serve` waits for an MCP client, not a one-shot check. `developer.info`, `developer.guide` and `developer.check` accept `{}`; `developer.guide` also accepts `{"topic":"tools"}`. External wrappers pass argv through without a shell and report exit status, but their output is lossy and bounded as described below; access differs by tool, and write/control tools require gateway approval. See [tool details](docs/dev-tools.md).
+`doctor` reports platform and example availability. The default `check` starts the example over stdio, lists its tools and calls `sample.read` with `{"key":"demo"}`; the synthetic record contains `JOONS 3.0`. Success reports `module`, `revision`, `ok` and `code`; failed checks exit 1 and invalid CLI arguments exit 2. `serve` waits for an MCP client, not a one-shot check. `developer.info` and `developer.check` accept `{}`; MCP `developer.check` also returns per-program availability. `developer.guide` accepts `{}`, `{"topic":"tools"}` and optional `target_pc`. External wrappers pass argv through without a shell and report exit status, but their output is lossy and bounded as described below; access differs by tool, and write/control tools require gateway approval. See [tool details](docs/dev-tools.md).
 
 ## Contract repair walkthrough
 
@@ -55,18 +55,18 @@ These are all thirteen IDs in [module.json](module.json). The annotations are in
 | ID | Input and behavior | Access and external dependency |
 |---|---|---|
 | `developer.info` | `{}`; identity, commit, OS, architecture and `sample_present`. | Read-only; no external program. |
-| `developer.check` | `{}`; bundled example only, not a caller-selected server. | Read-only declaration; executes bundled example. |
-| `developer.serena` | `{}`; starts Serena and returns its tools list. | Read-only declaration; external `serena` on PATH, GPL-3.0, `ide-assistant` context. |
-| `developer.guide` | `{}` or `{"topic":"tools"}`; embedded planning or tools guide. | Read-only, no external program. |
+| `developer.check` | `{}`; bundled example plus per-program availability (`found` / `not_installed` / `incompatible`). Missing tools yield `NOT_CONFIGURED`, not a bare `OK`. Isolated `JOONS_CONTRACT_PROBE=1` keeps the sample-only OK shape. | Read-only declaration; executes bundled example and looks up stock programs. |
+| `developer.serena` | `{}`; starts Serena and returns its tools list. | Read-only declaration; external `serena` on PATH, GPL-3.0, `ide-assistant` context. Missing `serena` returns `NOT_CONFIGURED`. |
+| `developer.guide` | `{}`, `{"topic":"tools"}` or optional `target_pc`; embedded planning or tools guide. Unknown fields return structured `INVALID_ARGUMENT` with `allowed_arguments` `topic`, `target_pc`. | Read-only, no external program. |
 | `developer.context7_resolve` | Nonempty `libraryName`, `query` strings for live calls; upstream `resolve-library-id`. | Read-only, open-world; anonymous official Context7 HTTP. |
 | `developer.context7_docs` | Nonempty `libraryId`, `query` strings for live calls; optional `language`, `version` forwarded when supplied; upstream `query-docs`. | Read-only, open-world; anonymous official Context7 HTTP. |
-| `developer.generate` | `args`, `cwd`; passes arguments to `cargo generate`. | Metadata-only in manifest; writes files and requires approval, cargo-generate required. |
+| `developer.generate` | `args`, `cwd`; passes arguments to `cargo generate`. | Metadata-only in manifest; writes files and requires approval, cargo and cargo-generate required. Missing programs return `NOT_CONFIGURED`. |
 | `developer.forecall` | `args`, `cwd`; passes to `npx -y forecall`. | Read-only annotation; `npx`/Node required; `npx -y` can obtain a package. |
-| `developer.promptfoo` | `args`, `cwd`; passes to `npx -y promptfoo`. | Metadata-only; approval required; may call model APIs and incur external effects. |
-| `developer.prek` | `args`, `cwd`; passes to `prek`. | Metadata-only; approval required; hooks may modify files. |
+| `developer.promptfoo` | `args`, `cwd`; passes to `npx -y promptfoo`. | Metadata-only; approval required; may call model APIs and incur external effects. Requires Node.js `^22.22.2 \|\| ^24.15.0 \|\| >=26`; older Node returns `incompatible`. |
+| `developer.prek` | `args`, `cwd`; passes to `prek`. | Metadata-only; approval required; hooks may modify files. Missing `prek` returns `NOT_CONFIGURED`. |
 | `developer.just` | Absolute `cwd` and explicit `args` with a nonblank first argument, such as `["--list"]`. | Metadata-only. Requires approval and a trusted project. The local CLI passes arguments through and does not enforce the MCP absolute working directory and first argument checks. Recipes can run code and modify files. |
-| `developer.nextest` | `args`, `cwd`; passes to `cargo nextest`. | Metadata-only; approval required; runs test code. |
-| `developer.deny` | `args`, `cwd`; passes to `cargo deny`. | Read-only annotation; cargo-deny required. |
+| `developer.nextest` | `args`, `cwd`; passes to `cargo nextest`. | Metadata-only; approval required; runs test code. Requires cargo and cargo-nextest; otherwise `NOT_CONFIGURED`. |
+| `developer.deny` | `args`, `cwd`; passes to `cargo deny`. | Read-only annotation; cargo and cargo-deny required. |
 
 The wrapper implementation `spec`, `run_tool` and `run_external` selects the program without a shell. `JOONS_DEVELOPER_<UPPERCASE_KEY>_CMD` overrides its program, not its prefix arguments. Its result contains `ok`, `program`, `argv`, `exit_code`, `stdout`, `stderr`, `elapsed_ms` on execution; spawn errors include `error` and a null exit code. `run_external` buffers each stream to completion, converts it with `String::from_utf8_lossy` (invalid UTF-8 is replaced), and independently checks the decoded string's byte length. For a decoded stream longer than 65,536 bytes, it keeps the longest prefix ending on a UTF-8 character boundary at or before byte 65,536 and appends `...[truncated]`. The marker adds bytes beyond the retained prefix. The process buffers the full stream before truncation, so this limit does not bound memory use. The exit code is separate from the truncated text. The wrapper timeout is 600 seconds, distinct from the 15-second MCP contract probe. With `JOONS_CONTRACT_PROBE=1`, wrappers return isolated synthetic output instead of running external programs; Serena likewise reports zero synthetic tools. Do not claim a dependency was exercised on that basis. See [docs/dev-tools.md](docs/dev-tools.md) for tool-specific usage.
 

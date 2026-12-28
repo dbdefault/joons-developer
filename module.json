@@ -26,22 +26,22 @@
     {
       "id": "developer.check",
       "category": "Development/MCP",
-      "description": "Check the bundled example tool, schema and result."
+      "description": "Check the bundled sample MCP and report whether serena, cargo, cargo-nextest, cargo-generate, cargo-deny, prek, just, Node.js/npx and promptfoo runtime requirements are available."
     },
     {
       "id": "developer.serena",
       "category": "Development/Code",
-      "description": "Probe external Serena MCP semantic code tools (find references, rename)."
+      "description": "Probe external Serena MCP semantic code tools. Requires serena on PATH."
     },
     {
       "id": "developer.guide",
       "category": "Development/Planning",
-      "description": "Read the grill-me planning guide before medium-or-larger work."
+      "description": "Read the grill-me planning guide before medium-or-larger work. Optional topic and target_pc."
     },
     {
       "id": "developer.generate",
       "category": "Development/Scaffold",
-      "description": "Scaffold a new module from a template with cargo-generate. Writes files; approval required.",
+      "description": "Scaffold a new module from a template with cargo-generate. Requires cargo and cargo-generate. Writes files; approval required.",
       "metadata_only": true,
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -69,12 +69,12 @@
     {
       "id": "developer.forecall",
       "category": "Development/Quality",
-      "description": "Score MCP tool descriptions with Forecall CLI. Read-only."
+      "description": "Score MCP tool descriptions with Forecall CLI. Requires Node.js and npx. Read-only."
     },
     {
       "id": "developer.promptfoo",
       "category": "Development/Quality",
-      "description": "Measure tool-choice accuracy with promptfoo eval. Approval required.",
+      "description": "Measure tool-choice accuracy with promptfoo eval. Requires npx and Node.js ^22.22.2 || ^24.15.0 || >=26. Approval required.",
       "metadata_only": true,
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -102,7 +102,7 @@
     {
       "id": "developer.prek",
       "category": "Development/Quality",
-      "description": "Run pre-commit hooks with prek. Approval required.",
+      "description": "Run pre-commit hooks with prek. Requires prek on PATH. Approval required.",
       "metadata_only": true,
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -130,7 +130,7 @@
     {
       "id": "developer.just",
       "category": "Development/Tasks",
-      "description": "Run just recipes in a trusted project. May execute code and modify files.",
+      "description": "Run just recipes in a trusted project. Requires just on PATH. May execute code and modify files.",
       "metadata_only": true,
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -158,7 +158,7 @@
     {
       "id": "developer.nextest",
       "category": "Development/Test",
-      "description": "Run Rust tests with cargo-nextest. Approval required.",
+      "description": "Run Rust tests with cargo-nextest. Requires cargo and cargo-nextest. Approval required.",
       "metadata_only": true,
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -186,7 +186,7 @@
     {
       "id": "developer.deny",
       "category": "Development/Quality",
-      "description": "Check dependency licenses and advisories with cargo-deny. Project sources are read-only, though upstream cargo-deny check may download advisory DBs or update caches unless offline flags are passed."
+      "description": "Check dependency licenses and advisories with cargo-deny. Requires cargo and cargo-deny. Project sources are read-only, though upstream cargo-deny check may download advisory DBs or update caches unless offline flags are passed."
     }
   ],
   "schema_version": 1,

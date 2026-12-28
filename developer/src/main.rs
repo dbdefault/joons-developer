@@ -80,7 +80,8 @@ enum Action {
 }
 
 use joons_developer::context7::{self, DocsArgs, Request, ResolveArgs};
-use joons_developer::{guide, info, report, run_external};
+use joons_developer::programs::{self, ToolSpec};
+use joons_developer::{guide, info, module_check, run_external};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct RunArgs {
@@ -93,40 +94,71 @@ struct RunArgs {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct GuideArgs {
     /// Omit for the grill-me planning guide; use "tools" for the developer-tools guide.
     #[serde(default)]
     topic: Option<String>,
+    /// Optional JOONS target computer. Accepted for gateway routing and ignored locally.
+    #[serde(default)]
+    target_pc: Option<String>,
+    #[serde(flatten, default)]
+    #[schemars(skip)]
+    extra: serde_json::Map<String, Value>,
 }
 
-#[cfg(windows)]
-const NPX: &str = "npx.cmd";
-#[cfg(not(windows))]
-const NPX: &str = "npx";
-fn spec(key: &str) -> Option<(&'static str, &'static [&'static str])> {
-    match key {
-        "generate" => Some(("cargo", &["generate"])),
-        "forecall" => Some((NPX, &["-y", "forecall"])),
-        "promptfoo" => Some((NPX, &["-y", "promptfoo"])),
-        "prek" => Some(("prek", &[])),
-        "just" => Some(("just", &[])),
-        "nextest" => Some(("cargo", &["nextest"])),
-        "deny" => Some(("cargo", &["deny"])),
-        _ => None,
+const GUIDE_ALLOWED_ARGUMENTS: &[&str] = &["topic", "target_pc"];
+
+fn spec(key: &str) -> Option<ToolSpec> {
+    programs::spec(key)
+}
+
+fn guide_result(a: GuideArgs) -> CallToolResult {
+    if !a.extra.is_empty() {
+        let unknown: Vec<String> = a.extra.keys().cloned().collect();
+        return CallToolResult::structured_error(json!({
+            "ok": false,
+            "error_code": "INVALID_ARGUMENT",
+            "unknown_fields": unknown,
+            "allowed_arguments": GUIDE_ALLOWED_ARGUMENTS,
+            "error": format!(
+                "unknown field `{}`; allowed arguments: {}",
+                unknown.join("`, `"),
+                GUIDE_ALLOWED_ARGUMENTS.join(", ")
+            ),
+        }));
     }
+    let _ = a.target_pc;
+    let r = guide(a.topic.as_deref());
+    if r["ok"] == true {
+        CallToolResult::structured(r)
+    } else {
+        CallToolResult::structured_error(r)
+    }
+}
+
+async fn run_configured(
+    key: &str,
+    program: &str,
+    prefix: &[&str],
+    args: &[String],
+    cwd: Option<&str>,
+) -> Value {
+    if let Some(missing) = programs::preflight(key) {
+        return missing;
+    }
+    run_external(key, program, prefix, args, cwd).await
 }
 
 async fn run_tool(key: &str, a: RunArgs) -> CallToolResult {
     if std::env::var("JOONS_CONTRACT_PROBE").as_deref() == Ok("1") {
         return CallToolResult::structured(json!({
             "ok": true, "probe": true, "tool": format!("developer.{key}"),
-            "program": spec(key).map(|s| s.0).unwrap_or(""),
+            "program": spec(key).map(|s| s.program).unwrap_or(""),
             "note": "isolated contract probe; no live program executed"
         }));
     }
-    let (program, prefix) = spec(key).expect("known tool");
-    let r = run_external(key, program, prefix, &a.args, a.cwd.as_deref()).await;
+    let spec = spec(key).expect("known tool");
+    let r = run_configured(key, spec.program, spec.prefix, &a.args, a.cwd.as_deref()).await;
     if r["ok"] == true {
         CallToolResult::structured(r)
     } else {
@@ -174,7 +206,7 @@ impl Developer {
     }
     #[tool(
         name = "developer.serena",
-        description = "List the tools advertised by the external Serena MCP server in its ide-assistant context. The probe calls tools/list only after initialization.",
+        description = "List the tools advertised by the external Serena MCP server in its ide-assistant context. Requires serena on PATH; missing installs return NOT_CONFIGURED. The probe calls tools/list only after initialization.",
         annotations(read_only_hint = true)
     )]
     async fn serena_tool(&self) -> CallToolResult {
@@ -185,6 +217,9 @@ impl Developer {
                 "note": "isolated contract probe; no live program executed"
             }));
         }
+        if let Some(missing) = programs::serena_preflight() {
+            return CallToolResult::structured_error(missing);
+        }
         let r = joons_developer::serena_probe(None).await;
         if r["ok"] == true {
             CallToolResult::structured(r)
@@ -194,21 +229,16 @@ impl Developer {
     }
     #[tool(
         name = "developer.guide",
-        description = "Read a guide. Default: grill-me planning for medium-or-larger work. topic=tools: developer tools detail when stuck.",
+        description = "Read a guide. Default: grill-me planning for medium-or-larger work. topic=tools: developer tools detail when stuck. Optional target_pc is accepted for JOONS routing.",
         annotations(read_only_hint = true)
     )]
     async fn guide_tool(&self, Parameters(a): Parameters<GuideArgs>) -> CallToolResult {
-        let r = guide(a.topic.as_deref());
-        if r["ok"] == true {
-            CallToolResult::structured(r)
-        } else {
-            CallToolResult::structured_error(r)
-        }
+        guide_result(a)
     }
 
     #[tool(
         name = "developer.generate",
-        description = "Scaffold a new module from a template with cargo-generate. Writes files; approval required. Detail: developer.guide topic=tools.",
+        description = "Scaffold a new module from a template with cargo-generate. Requires cargo and cargo-generate on PATH. Writes files; approval required. Detail: developer.guide topic=tools.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn generate_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
@@ -216,7 +246,7 @@ impl Developer {
     }
     #[tool(
         name = "developer.forecall",
-        description = "Score MCP tool descriptions with Forecall CLI (lint a tools JSON). Read-only. Detail: developer.guide topic=tools.",
+        description = "Score MCP tool descriptions with Forecall CLI (lint a tools JSON). Requires Node.js and npx. Read-only. Detail: developer.guide topic=tools.",
         annotations(read_only_hint = true)
     )]
     async fn forecall_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
@@ -224,7 +254,7 @@ impl Developer {
     }
     #[tool(
         name = "developer.promptfoo",
-        description = "Measure whether a model picks the right tool with promptfoo eval. May call model APIs; approval required. Detail: developer.guide topic=tools.",
+        description = "Measure whether a model picks the right tool with promptfoo eval. Requires npx and Node.js ^22.22.2 || ^24.15.0 || >=26. May call model APIs; approval required. Detail: developer.guide topic=tools.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn promptfoo_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
@@ -232,7 +262,7 @@ impl Developer {
     }
     #[tool(
         name = "developer.prek",
-        description = "Run pre-commit hooks with prek (fmt/clippy/test gate). Hooks may fix files; approval required. Detail: developer.guide topic=tools.",
+        description = "Run pre-commit hooks with prek (fmt/clippy/test gate). Requires prek on PATH. Hooks may fix files; approval required. Detail: developer.guide topic=tools.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn prek_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
@@ -240,7 +270,7 @@ impl Developer {
     }
     #[tool(
         name = "developer.just",
-        description = "Run just in a trusted project. Supply an absolute cwd and args such as [\"--list\"] or [\"check\"]. Recipes execute code and may modify files.",
+        description = "Run just in a trusted project. Requires just on PATH. Supply an absolute cwd and args such as [\"--list\"] or [\"check\"]. Recipes execute code and may modify files.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn just_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
@@ -258,7 +288,7 @@ impl Developer {
     }
     #[tool(
         name = "developer.nextest",
-        description = "Run Rust tests fast with cargo-nextest. Executes test code; approval required. Detail: developer.guide topic=tools.",
+        description = "Run Rust tests fast with cargo-nextest. Requires cargo and cargo-nextest on PATH. Executes test code; approval required. Detail: developer.guide topic=tools.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn nextest_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
@@ -266,7 +296,7 @@ impl Developer {
     }
     #[tool(
         name = "developer.deny",
-        description = "Check dependency licenses and advisories with cargo-deny. Read-only. Detail: developer.guide topic=tools.",
+        description = "Check dependency licenses and advisories with cargo-deny. Requires cargo and cargo-deny on PATH. Read-only. Detail: developer.guide topic=tools.",
         annotations(read_only_hint = true)
     )]
     async fn deny_tool(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
@@ -274,11 +304,11 @@ impl Developer {
     }
     #[tool(
         name = "developer.check",
-        description = "Probe only the bundled public sample MCP.",
+        description = "Check the bundled sample MCP and report whether serena, cargo, cargo-nextest, cargo-generate, cargo-deny, prek, just, Node.js/npx and promptfoo runtime requirements are available.",
         annotations(read_only_hint = true)
     )]
     async fn check_tool(&self) -> CallToolResult {
-        let r = report(None, None).await;
+        let r = module_check().await;
         if r["ok"] == true {
             CallToolResult::structured(r)
         } else {
@@ -370,17 +400,28 @@ async fn main() -> Result<ExitCode> {
             }
         }
         Action::Run { tool, cwd, args } => {
-            let Some((program, prefix)) = spec(&tool) else {
+            let Some(tool_spec) = spec(&tool) else {
                 eprintln!("unknown tool: {tool}");
                 return Ok(ExitCode::FAILURE);
             };
-            let r = run_external(&tool, program, prefix, &args, cwd.as_deref()).await;
+            let r = run_configured(
+                &tool,
+                tool_spec.program,
+                tool_spec.prefix,
+                &args,
+                cwd.as_deref(),
+            )
+            .await;
             println!("{r}");
             if r["ok"] != true {
                 return Ok(ExitCode::FAILURE);
             }
         }
         Action::Serena { project } => {
+            if let Some(missing) = programs::serena_preflight() {
+                println!("{missing}");
+                return Ok(ExitCode::FAILURE);
+            }
             let r = joons_developer::serena_probe(project).await;
             println!("{r}");
             if r["ok"] != true {
@@ -440,9 +481,55 @@ mod tests {
                 .as_deref(),
             Some("tools")
         );
-        for args in [json!({"topci": "tools"}), json!({"topic": 7})] {
-            assert!(serde_json::from_value::<GuideArgs>(args).is_err());
-        }
+        let routed = serde_json::from_value::<GuideArgs>(
+            json!({"topic": "tools", "target_pc": "JOONS-SEATTLE"}),
+        )
+        .unwrap();
+        assert_eq!(routed.topic.as_deref(), Some("tools"));
+        assert_eq!(routed.target_pc.as_deref(), Some("JOONS-SEATTLE"));
+        assert!(routed.extra.is_empty());
+        let unknown = serde_json::from_value::<GuideArgs>(
+            json!({"topic": "tools", "bogus_arg_xyz": 1, "target_pc": "JOONS-SEATTLE"}),
+        )
+        .unwrap();
+        assert!(unknown.extra.contains_key("bogus_arg_xyz"));
+        let err = guide_result(unknown);
+        assert_eq!(err.is_error, Some(true));
+        let structured = err
+            .structured_content
+            .expect("structured unknown-arg error");
+        assert_eq!(structured["error_code"], "INVALID_ARGUMENT");
+        assert_eq!(
+            structured["allowed_arguments"],
+            json!(["topic", "target_pc"])
+        );
+        assert!(structured["error"].as_str().unwrap().contains("target_pc"));
+        assert!(serde_json::from_value::<GuideArgs>(json!({"topic": 7})).is_err());
+    }
+
+    #[test]
+    fn tool_descriptions_document_external_prerequisites() {
+        let router = Developer::tool_router();
+        let tools = router.list_all();
+        let desc = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name.as_ref() == name)
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap()
+                .to_string()
+        };
+        assert!(desc("developer.check").contains("cargo-nextest"));
+        assert!(desc("developer.check").contains("serena"));
+        assert!(desc("developer.nextest").contains("cargo-nextest"));
+        assert!(desc("developer.prek").contains("prek"));
+        assert!(desc("developer.generate").contains("cargo-generate"));
+        assert!(desc("developer.deny").contains("cargo-deny"));
+        assert!(desc("developer.promptfoo").contains("Node.js"));
+        assert!(desc("developer.serena").contains("serena"));
+        assert!(desc("developer.guide").contains("target_pc"));
     }
 
     #[test]

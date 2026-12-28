@@ -3,7 +3,11 @@
 Seven external pure programs, wrapped transparently, plus the
 Serena probe and two anonymous Context7 documentation tools. Wrapper arguments pass through unchanged, one argv
 entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
-is missing, the error names it; install it, do not work around it.
+is missing, the wrapper returns `ok:false`, `error_code:NOT_CONFIGURED` and
+`status:not_installed` or `incompatible`; install it, do not work around it.
+`developer.check` lists each program as `found`, `not_installed` or
+`incompatible` and does not return a bare `OK` while any of those programs is
+unavailable. Availability is for the computer that runs this module.
 Program path override: `JOONS_DEVELOPER_<KEY>_CMD`. For `forecall` and `promptfoo` (default launcher: `npx`), this override replaces only the launcher executable and preserves the `npx` prefix arguments, so provide an `npx`-compatible launcher rather than a standalone CLI.
 
 ## Standard order for new-module work
@@ -69,7 +73,7 @@ Runs via `npx -y forecall`; needs Node.
 Measure whether a model picks the right tool from representative tasks.
 Example args: `["eval", "-c", "promptfooconfig.yaml"]`
 May call model APIs and spend credits; that is why approval is required.
-Runs via `npx -y promptfoo`; needs Node.
+Runs via `npx -y promptfoo`; needs Node.js `^22.22.2 || ^24.15.0 || >=26`.
 
 ### developer.prek (prek, approval)
 Pre-commit hooks, Rust implementation, reads `.pre-commit-config.yaml`.

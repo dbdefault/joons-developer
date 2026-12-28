@@ -50,13 +50,19 @@ Merge this entry into your client's MCP settings. Use an absolute path. On Windo
 |---|---|---|
 | developer.info | {} | Revision, build commit, platform and example availability |
 | developer.guide | {} | Grill-me planning guide for medium-or-larger work |
-| developer.check | {} | Contract check for the bundled example |
+| developer.check | {} | Bundled example contract plus external program availability on this computer |
 | developer.context7_resolve | {"libraryName":"React","query":"useState basic example"} | Public library IDs from anonymous Context7 |
 | developer.context7_docs | {"libraryId":"ID from resolve","query":"useState basic example"}; optional language, version | Public documentation from Context7 |
 
 The info, guide, check, serena and Context7 tools are read-only; the external
 tool wrappers below require approval for write/control work. The
-client cannot supply an arbitrary executable for the bundled example. The serve command waits for an MCP client. Use check for an immediate result. The book command prints a menu fragment containing local absolute paths. Regenerate it if you move the binary and keep it out of public commits.
+client cannot supply an arbitrary executable for the bundled example. MCP
+`developer.check` still probes that example, and also reports whether `serena`,
+`cargo`, `cargo-nextest`, `cargo-generate`, `cargo-deny`, `prek`, `just`,
+Node.js/`npx` and the promptfoo Node requirement are available. Missing or
+incompatible programs make the MCP check return `NOT_CONFIGURED` instead of a
+bare `OK`. The CLI `check` command remains the bundled-example contract probe.
+The serve command waits for an MCP client. Use check for an immediate result. The book command prints a menu fragment containing local absolute paths. Regenerate it if you move the binary and keep it out of public commits.
 
 ## Create and test a new server
 

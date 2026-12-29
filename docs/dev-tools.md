@@ -1,9 +1,13 @@
 # Developer tools guide
 
-Seven external pure programs, wrapped transparently, plus the
-Serena probe and two anonymous Context7 documentation tools. Wrapper arguments pass through unchanged, one argv
-entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
-is missing, the error names it; install it, do not work around it.
+The wrapper runs seven external programs. Each argument is one argv entry.
+The exit code is preserved when available. The wrapper decodes stdout and
+stderr separately as UTF-8, replacing invalid sequences with U+FFFD. It keeps
+up to 64 KiB of decoded text per stream, ending on a character boundary, then
+appends `...[truncated]` only if text was omitted. This limits the returned
+preview. The process can use more memory while collecting output.
+The Serena probe and two anonymous Context7 tools have separate contracts.
+
 Program path override: `JOONS_DEVELOPER_<KEY>_CMD`. For `forecall` and `promptfoo` (default launcher: `npx`), this override replaces only the launcher executable and preserves the `npx` prefix arguments, so provide an `npx`-compatible launcher rather than a standalone CLI.
 
 ## Standard order for new-module work
@@ -13,8 +17,11 @@ Program path override: `JOONS_DEVELOPER_<KEY>_CMD`. For `forecall` and `promptfo
 3. `developer.prek` — fmt/clippy/test gate before commit.
 4. `developer.nextest` — full test run, fast.
 5. `developer.deny` — license/advisory check before release.
-6. `developer.forecall` — tool-description quality before deploy.
-7. `developer.promptfoo` — only when measuring tool-choice accuracy.
+6. `developer.forecall` (optional) checks tool descriptions before deployment.
+7. `developer.promptfoo` (optional) measures tool-choice accuracy.
+
+If either optional step is unavailable in the current menu, record it as
+skipped. Do not install a missing program or switch hosts automatically.
 
 ## Each tool
 

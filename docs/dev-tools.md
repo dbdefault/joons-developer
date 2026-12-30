@@ -1,10 +1,14 @@
 # Developer tools guide
 
-Seven external pure programs, wrapped transparently, plus the
-Serena probe and two anonymous Context7 documentation tools. Wrapper arguments pass through unchanged, one argv
+Eight external pure programs, wrapped transparently, plus the
+Serena probe and two anonymous Context7 documentation tools. Generic wrapper arguments pass through unchanged, one argv
 entry each; stdout, stderr and exit code return as-is. Nothing is ranked, filtered or summarized. If a program
 is missing, the error names it; install it, do not work around it.
 Program path override: `JOONS_DEVELOPER_<KEY>_CMD`. For `forecall` and `promptfoo` (default launcher: `npx`), this override replaces only the launcher executable and preserves the `npx` prefix arguments, so provide an `npx`-compatible launcher rather than a standalone CLI.
+
+## Tool names
+
+Tool names are dot-separated (`developer.info`, `developer.guide`). The JOONS 3.0 gateway also exposes an underscore alias for every tool (`developer_info`, `developer_guide`) for clients that require underscores. Both names call the same tool with the same arguments; use the dotted name in docs, contracts and this guide.
 
 ## Standard order for new-module work
 
@@ -86,6 +90,16 @@ Install: `cargo install cargo-nextest --locked`
 Dependency license, duplicate and advisory checks. This command may fetch advisory data and write to its cache even though it leaves project sources unchanged.
 Example args: `["check"]` with cwd = repo root.
 Install: `cargo install cargo-deny --locked`
+
+### developer.mergiraf_solve (Mergiraf, write, approval)
+Run `mergiraf solve` on demand for one conflicted file, which it may rewrite in
+place. This does not install a merge driver or edit Git configuration or attributes.
+Example: `{"path":"src/lib.rs","cwd":"/work/project","keep_backup":true}`.
+`cwd` is optional. `keep_backup` defaults to `false`; set it to `true` to retain
+the original as an `.orig` file. Use a Mergiraf version whose `solve --help`
+lists `--keep-backup`. Set `MERGIRAF_BIN` to override `mergiraf` on `PATH`.
+A missing executable returns `EXECUTABLE_NOT_FOUND`. Review the file after use,
+even if Mergiraf reports remaining conflicts.
 
 ### developer.serena (Serena MCP probe, read-only)
 Probe the external Serena MCP server (oraios/serena, GPL-3.0) over

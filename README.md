@@ -2,7 +2,7 @@
 
 Build a small MCP server and check its behavior from a Rust CLI. The included server reads a synthetic record. You can run the entire example locally without an API key or any other JOONS module.
 
-**Source release 261218** · [MIT license](LICENSE) · [Tool manifest](module.json) · [Contract](contract.json) · [Contributor guide](AGENTS.md)
+**Source release 261230** · [MIT license](LICENSE) · [Tool manifest](module.json) · [Contract](contract.json) · [Contributor guide](AGENTS.md)
 
 Maintainers: start with the [maintenance manual](MAINTENANCE.md) for source maps, contract failures, safe local probes and compatibility boundaries. For a missing bundled example run `doctor`; for a changed tool or result inspect the contract before updating it.
 
@@ -28,7 +28,7 @@ On Windows, use the same Git and Cargo commands, then run these commands in Powe
 Keep the example executable next to joons-developer if you move them. The doctor command reports the platform and whether the example is present. The check command starts the example over stdio, lists its tools and calls sample.read with the key demo. A successful check exits with code 0 and prints this JSON, with field order subject to change.
 
 ```json
-{"module":"JOONS Developer 261218","revision":"261218","ok":true,"code":"OK"}
+{"module":"JOONS Developer 261230","revision":"261230","ok":true,"code":"OK"}
 ```
 
 ## Connect an MCP client

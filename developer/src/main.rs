@@ -1,10 +1,13 @@
-// JOONS 3.0 · JOONS Developer 261218
+// JOONS 3.0 · JOONS Developer 261230
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::router::tool::ToolRouter,
-    model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig},
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation,
+        ServerCapabilities, ServerConfig,
+    },
     tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -14,8 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::ExitCode};
 
-const REV: &str = "261218";
-const MODULE: &str = "JOONS Developer 261218";
+const REV: &str = "261230";
+const MODULE: &str = "JOONS Developer 261230";
 
 #[derive(Parser)]
 #[command(name="joons-developer", version=REV, about=MODULE)]
@@ -52,6 +55,8 @@ enum Action {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run Mergiraf solve on one conflicted file.
+    MergirafSolve(MergirafArgs),
     /// Probe the external Serena MCP (semantic code search/edit) tools list.
     Serena {
         #[arg(long)]
@@ -80,7 +85,9 @@ enum Action {
 }
 
 use joons_developer::context7::{self, DocsArgs, Request, ResolveArgs};
-use joons_developer::{guide, info, report, run_external};
+use joons_developer::{
+    argument_validation_message, guide, info, report, run_external, run_external_program,
+};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct RunArgs {
@@ -90,6 +97,52 @@ struct RunArgs {
     /// Working directory for the program.
     #[serde(default)]
     cwd: Option<String>,
+}
+
+#[derive(clap::Args, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MergirafArgs {
+    /// Path to the conflicted file.
+    path: String,
+    /// Working directory for the program.
+    #[arg(long)]
+    #[serde(default)]
+    cwd: Option<String>,
+    /// Keep an .orig backup of the conflicted file.
+    #[arg(long)]
+    #[serde(default)]
+    keep_backup: bool,
+}
+
+async fn solve_mergiraf(program: &str, a: MergirafArgs) -> CallToolResult {
+    if a.path.trim().is_empty() || a.path.contains('\0') {
+        return CallToolResult::structured_error(
+            json!({"ok":false,"error_code":"INVALID_ARGUMENTS","field":"path",
+                "message":"path must not be empty, whitespace-only, or contain a null character"}),
+        );
+    }
+    let backup = if a.keep_backup {
+        "--keep-backup=true"
+    } else {
+        "--keep-backup=false"
+    };
+    let r = run_external_program(
+        program,
+        &["solve", backup, "--"],
+        &[a.path],
+        a.cwd.as_deref(),
+    )
+    .await;
+    if r["ok"] == true {
+        CallToolResult::structured(r)
+    } else {
+        CallToolResult::structured_error(r)
+    }
+}
+
+async fn mergiraf_solve(a: MergirafArgs) -> CallToolResult {
+    let program = std::env::var("MERGIRAF_BIN").unwrap_or_else(|_| "mergiraf".to_owned());
+    solve_mergiraf(&program, a).await
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -137,11 +190,59 @@ async fn run_tool(key: &str, a: RunArgs) -> CallToolResult {
 struct Developer {
     tool_router: ToolRouter<Self>,
 }
+fn invalid_arguments(
+    router: &ToolRouter<Developer>,
+    tool: &str,
+    arguments: Option<&serde_json::Map<String, Value>>,
+) -> Option<Value> {
+    let schema = router.get(tool)?.input_schema.as_ref().clone();
+    let schema = Value::Object(schema);
+    let validator = jsonschema::validator_for(&schema).ok()?;
+    let instance = Value::Object(arguments.cloned().unwrap_or_default());
+    let error = validator.iter_errors(&instance).next()?;
+    let field = match error.kind() {
+        jsonschema::error::ValidationErrorKind::Required { property } => {
+            property.as_str().map(str::to_owned)
+        }
+        jsonschema::error::ValidationErrorKind::AdditionalProperties { unexpected } => {
+            unexpected.first().cloned()
+        }
+        _ => error
+            .instance_path()
+            .as_str()
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    };
+    Some(json!({
+        "ok": false,
+        "error_code": "INVALID_ARGUMENTS",
+        "field": field.unwrap_or_else(|| "$".to_string()),
+        "message": argument_validation_message(&error, &schema)
+    }))
+}
+
 #[tool_handler(router=self.tool_router)]
 impl ServerHandler for Developer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("joons-developer", REV).with_title(MODULE))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<CallToolResponse, rmcp::ErrorData> {
+        if let Some(error) =
+            invalid_arguments(&self.tool_router, &request.name, request.arguments.as_ref())
+        {
+            return Ok(CallToolResult::structured_error(error).into());
+        }
+        let context = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(context).await
     }
 }
 #[tool_router]
@@ -273,8 +374,16 @@ impl Developer {
         run_tool("deny", a).await
     }
     #[tool(
+        name = "developer.mergiraf_solve",
+        description = "Run Mergiraf solve on one conflicted file. Writes the file in place; approval required.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn mergiraf_tool(&self, Parameters(a): Parameters<MergirafArgs>) -> CallToolResult {
+        mergiraf_solve(a).await
+    }
+    #[tool(
         name = "developer.check",
-        description = "Probe only the bundled public sample MCP.",
+        description = "Run the bundled example MCP contract check (tool, schema, result). Tests only the bundled sample, not whether external programs are installed; use developer.info for sample availability.",
         annotations(read_only_hint = true)
     )]
     async fn check_tool(&self) -> CallToolResult {
@@ -340,6 +449,7 @@ async fn main() -> Result<ExitCode> {
                                 | "developer.promptfoo"
                                 | "developer.prek"
                                 | "developer.nextest"
+                                | "developer.mergiraf_solve"
                         )
                     ));
                     item
@@ -380,6 +490,13 @@ async fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Action::MergirafSolve(args) => {
+            let result = mergiraf_solve(args).await;
+            println!("{}", result.structured_content.unwrap_or(Value::Null));
+            if result.is_error == Some(true) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Action::Serena { project } => {
             let r = joons_developer::serena_probe(project).await;
             println!("{r}");
@@ -415,6 +532,7 @@ fn book_argv(id: &str) -> &'static [&'static str] {
         "developer.just" => &["run", "just"],
         "developer.nextest" => &["run", "nextest"],
         "developer.deny" => &["run", "deny"],
+        "developer.mergiraf_solve" => &["mergiraf-solve"],
         _ => unreachable!("unknown embedded action"),
     }
 }
@@ -422,6 +540,82 @@ fn book_argv(id: &str) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mergiraf_solve_catalog_pins_the_write_tool_schema() {
+        let id = "developer.mergiraf_solve";
+        let router = Developer::tool_router();
+        let tool = router.get(id).expect("Mergiraf must be advertised by MCP");
+        let annotations = tool.annotations.as_ref().unwrap();
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(true));
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        assert_eq!(schema["required"], json!(["path"]));
+        assert_eq!(schema["properties"]["keep_backup"]["default"], false);
+
+        let module: Value = serde_json::from_str(include_str!("../../module.json")).unwrap();
+        let manifest = module["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .expect("Mergiraf must be in the manifest");
+        let suite: Value =
+            serde_json::from_str(include_str!("../../developer.contract.json")).unwrap();
+        let contract = suite["contracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tool"] == id)
+            .expect("Mergiraf must be in the contract");
+        assert_eq!(manifest["metadata_only"], true);
+        assert_eq!(contract["metadata_only"], true);
+        assert_eq!(contract["arguments"], json!({}));
+        assert_eq!(manifest["input_schema"], schema);
+        assert_eq!(contract["schema"], schema);
+    }
+
+    #[tokio::test]
+    async fn mergiraf_solve_reports_missing_executable() {
+        let missing = std::env::current_exe()
+            .unwrap()
+            .with_extension("missing-mergiraf-test-executable.exe");
+        assert!(!missing.exists());
+        let args = serde_json::from_value(json!({"path":"file.rs"})).unwrap();
+        let result = solve_mergiraf(missing.to_str().unwrap(), args).await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.structured_content.unwrap()["error_code"],
+            "EXECUTABLE_NOT_FOUND"
+        );
+    }
+
+    #[tokio::test]
+    async fn mergiraf_solve_rejects_invalid_path_before_running() {
+        let router = Developer::tool_router();
+        for (args, message) in [
+            (json!({}), "path is required"),
+            (json!({"path":7}), "path must be a string"),
+        ] {
+            assert_eq!(
+                invalid_arguments(&router, "developer.mergiraf_solve", args.as_object()).unwrap(),
+                json!({"ok":false,"error_code":"INVALID_ARGUMENTS","field":"path","message":message})
+            );
+        }
+        for path in ["", " \t\n", "bad\0path"] {
+            let developer = Developer {
+                tool_router: Developer::tool_router(),
+            };
+            let args = serde_json::from_value(json!({"path":path})).unwrap();
+            let result = developer.mergiraf_tool(Parameters(args)).await;
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(
+                result.structured_content.unwrap(),
+                json!({"ok":false,"error_code":"INVALID_ARGUMENTS","field":"path",
+                    "message":"path must not be empty, whitespace-only, or contain a null character"})
+            );
+        }
+    }
 
     #[test]
     fn guide_arguments_validate_names_and_types() {
@@ -443,6 +637,111 @@ mod tests {
         for args in [json!({"topci": "tools"}), json!({"topic": 7})] {
             assert!(serde_json::from_value::<GuideArgs>(args).is_err());
         }
+    }
+
+    #[test]
+    fn invalid_arguments_explains_expected_types() {
+        let router = Developer::tool_router();
+        for (tool, args, field, message) in [
+            (
+                "developer.deny",
+                json!({"args": "--help"}),
+                "args",
+                "args must be an array of strings",
+            ),
+            (
+                "developer.forecall",
+                json!({"args": [123]}),
+                "args",
+                "args[0] must be a string",
+            ),
+            (
+                "developer.generate",
+                json!({"args": [], "cwd": 123}),
+                "cwd",
+                "cwd must be a string or null",
+            ),
+            (
+                "developer.guide",
+                json!({"topic": 123}),
+                "topic",
+                "topic must be a string or null",
+            ),
+            (
+                "developer.context7_docs",
+                json!({"libraryId": 123, "query": "q"}),
+                "libraryId",
+                "libraryId must be a string",
+            ),
+            (
+                "developer.context7_docs",
+                json!({"libraryId": "/react/react", "query": 456}),
+                "query",
+                "query must be a string",
+            ),
+        ] {
+            assert_eq!(
+                invalid_arguments(&router, tool, args.as_object()).unwrap(),
+                json!({"ok":false,"error_code":"INVALID_ARGUMENTS","field":field,"message":message}),
+                "{tool}: {args}"
+            );
+        }
+
+        let unknown = json!({"topci": "tools"});
+        assert_eq!(
+            invalid_arguments(&router, "developer.guide", unknown.as_object()).unwrap()["field"],
+            "topci"
+        );
+    }
+
+    #[test]
+    fn guide_accepts_valid_topics_and_resolve_checks_typed_arguments() {
+        let router = Developer::tool_router();
+        for args in [json!({}), json!({"topic": null}), json!({"topic": "tools"})] {
+            assert!(invalid_arguments(&router, "developer.guide", args.as_object()).is_none());
+        }
+        let library = json!({"libraryName": 123, "query": "q"});
+        assert_eq!(
+            invalid_arguments(&router, "developer.context7_resolve", library.as_object()).unwrap()
+                ["field"],
+            "libraryName"
+        );
+    }
+
+    #[test]
+    fn check_description_distinguishes_bundled_contract_from_program_availability() {
+        let router = Developer::tool_router();
+        let check = router
+            .get("developer.check")
+            .unwrap()
+            .description
+            .as_deref()
+            .unwrap()
+            .to_owned();
+        assert!(check.contains("bundled example"));
+        assert!(check.contains("not whether external programs are installed"));
+        assert!(check.contains("developer.info"));
+        let info = router
+            .get("developer.info")
+            .unwrap()
+            .description
+            .as_deref()
+            .unwrap();
+        assert!(info.contains("platform"));
+    }
+
+    #[tokio::test]
+    async fn guide_valid_topic_returns_tools_guide() {
+        let developer = Developer {
+            tool_router: Developer::tool_router(),
+        };
+        let result = developer
+            .guide_tool(Parameters(GuideArgs {
+                topic: Some("tools".into()),
+            }))
+            .await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(result.structured_content.unwrap()["guide"], "tools");
     }
 
     #[test]
@@ -468,6 +767,7 @@ mod tests {
                 "developer.context7_docs" => {
                     full.extend_from_slice(&["--library-id", "/serde/serde", "--query", "derive"]);
                 }
+                "developer.mergiraf_solve" => full.push("file.rs"),
                 _ => {}
             }
             let parsed = Cli::try_parse_from(&full)

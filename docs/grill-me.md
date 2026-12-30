@@ -14,7 +14,7 @@ the user already decided with "proceed".
 
 ## How
 
-1. Facts first. Read the BRAIN DB, code, and status tools before
+1. Facts first. Read the project notes, code, and status tools before
    asking. Never ask the user for a fact a tool can answer.
 2. Treat the plan as a design tree. Ask only decisions that change
    the implementation; record everything else as a recommended

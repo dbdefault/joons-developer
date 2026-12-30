@@ -1,4 +1,4 @@
-// JOONS 3.0 · JOONS Developer 261218
+// JOONS 3.0 · JOONS Developer 261230
 
 use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};
 use serde::Deserialize;
@@ -14,8 +14,8 @@ use tokio::{process::Command, time::timeout};
 
 pub mod context7;
 
-const REV: &str = "261218";
-const MODULE: &str = "JOONS Developer 261218";
+const REV: &str = "261230";
+const MODULE: &str = "JOONS Developer 261230";
 const DEFAULT: &str = include_str!("../../contract.json");
 
 #[derive(Deserialize)]
@@ -65,15 +65,39 @@ pub async fn run_external(
 ) -> Value {
     let env_key = format!("JOONS_DEVELOPER_{}_CMD", key.to_ascii_uppercase());
     let program = std::env::var(&env_key).unwrap_or_else(|_| program.to_string());
+    run_external_program(&program, prefix, args, cwd).await
+}
+
+pub async fn run_external_program(
+    program: &str,
+    prefix: &[&str],
+    args: &[String],
+    cwd: Option<&str>,
+) -> Value {
     let started = std::time::Instant::now();
-    let mut cmd = background_async(&program);
+    let mut cmd = background_async(program);
     cmd.args(prefix).args(args).stdin(Stdio::null());
     if let Some(dir) = cwd {
-        if !std::path::Path::new(dir).is_dir() {
+        if dir.trim().is_empty() {
+            let message = "working directory must not be empty or whitespace";
             return json!({
                 "ok": false, "program": program, "exit_code": null,
                 "phase": "cwd", "stdout": "", "stderr": "", "elapsed_ms": 0,
-                "error": format!("working directory does not exist or is not a directory: {dir}"),
+                "error_code": "INVALID_ARGUMENTS", "field": "cwd",
+                "error": message, "message": message,
+            });
+        }
+        if !std::path::Path::new(dir).is_dir() {
+            let message = "working directory must point to an existing directory";
+            return json!({
+                "ok": false, "program": program, "exit_code": null,
+                "phase": "cwd", "stdout": "", "stderr": "", "elapsed_ms": 0,
+                "error_code": "INVALID_ARGUMENTS", "field": "cwd",
+                "message": message,
+                "error": format!(
+                    "working directory does not exist or is not a directory: {}",
+                    cwd_preview(dir)
+                ),
             });
         }
         cmd.current_dir(dir);
@@ -99,11 +123,17 @@ pub async fn run_external(
             "exit_code": out.status.code(), "stdout": cap(&out.stdout),
             "stderr": cap(&out.stderr), "elapsed_ms": elapsed_ms,
         }),
-        Ok(Err(e)) => json!({
-            "ok": false, "program": program, "exit_code": null,
-            "stdout": "", "stderr": "", "elapsed_ms": elapsed_ms,
-            "error": format!("{program} is not installed or not runnable: {e}. See developer.guide topic=tools for install commands."),
-        }),
+        Ok(Err(e)) => {
+            let mut result = json!({
+                "ok": false, "program": program, "exit_code": null,
+                "stdout": "", "stderr": "", "elapsed_ms": elapsed_ms,
+                "error": format!("{program} is not installed or not runnable: {e}. See developer.guide topic=tools for install commands."),
+            });
+            if e.kind() == std::io::ErrorKind::NotFound {
+                result["error_code"] = json!("EXECUTABLE_NOT_FOUND");
+            }
+            result
+        }
         Err(_) => json!({
             "ok": false, "program": program, "exit_code": null,
             "stdout": "", "stderr": "", "elapsed_ms": elapsed_ms,
@@ -210,12 +240,74 @@ impl Suite {
         Ok(())
     }
 }
+pub fn argument_validation_message(
+    error: &jsonschema::ValidationError<'_>,
+    schema: &Value,
+) -> String {
+    use jsonschema::{
+        JsonType,
+        error::{TypeKind, ValidationErrorKind},
+        paths::LocationSegment,
+    };
+
+    let mut path = String::new();
+    for segment in error.instance_path() {
+        match segment {
+            LocationSegment::Property(name) => {
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(&name);
+            }
+            LocationSegment::Index(index) => path.push_str(&format!("[{index}]")),
+        }
+    }
+    let path = if path.is_empty() { "arguments" } else { &path };
+    match error.kind() {
+        ValidationErrorKind::Required { property } => {
+            format!("{} is required", property.as_str().unwrap_or("A property"))
+        }
+        ValidationErrorKind::Type {
+            kind: TypeKind::Single(JsonType::Array),
+        } if error
+            .schema_path()
+            .as_str()
+            .strip_suffix("/type")
+            .and_then(|location| schema.pointer(location))
+            .is_some_and(|array| array["items"]["type"] == "string") =>
+        {
+            format!("{path} must be an array of strings")
+        }
+        ValidationErrorKind::Type {
+            kind: TypeKind::Single(ty),
+        } => {
+            let article = if matches!(ty, JsonType::Array | JsonType::Integer | JsonType::Object) {
+                "an"
+            } else {
+                "a"
+            };
+            if *ty == JsonType::Null {
+                format!("{path} must be null")
+            } else {
+                format!("{path} must be {article} {ty}")
+            }
+        }
+        ValidationErrorKind::Type {
+            kind: TypeKind::Multiple(types),
+        } if *types == (JsonType::String | JsonType::Null) => {
+            format!("{path} must be a string or null")
+        }
+        _ => format!("{path}: {}", error.masked()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FailureDetail {
     code: Stage,
     tool: Option<String>,
     stage: Option<&'static str>,
     fields: Vec<String>,
+    message: Option<String>,
 }
 
 impl FailureDetail {
@@ -225,6 +317,7 @@ impl FailureDetail {
             tool: None,
             stage: None,
             fields: Vec::new(),
+            message: None,
         }
     }
     fn for_tool(code: Stage, tool: &str, stage: &'static str, fields: Vec<String>) -> Self {
@@ -233,7 +326,24 @@ impl FailureDetail {
             tool: Some(tool.to_string()),
             stage: Some(stage),
             fields,
+            message: None,
         }
+    }
+
+    fn invalid_arguments(
+        tool: &str,
+        validator: &jsonschema::Validator,
+        args: &serde_json::Map<String, Value>,
+        schema: &Value,
+    ) -> Result<(), Self> {
+        validator
+            .validate(&Value::Object(args.clone()))
+            .map_err(|error| {
+                let mut failure =
+                    Self::for_tool("INVALID_ARGUMENTS", tool, "arguments", Vec::new());
+                failure.message = Some(argument_validation_message(&error, schema));
+                failure
+            })
     }
 }
 
@@ -313,6 +423,17 @@ fn background_async(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
     #[cfg(not(windows))]
     command
+}
+
+fn cwd_preview(dir: &str) -> String {
+    const MAX_CHARS: usize = 120;
+    let total = dir.chars().count();
+    if total <= MAX_CHARS {
+        dir.to_string()
+    } else {
+        let prefix: String = dir.chars().take(MAX_CHARS).collect();
+        format!("{prefix}... ({total} chars)")
+    }
 }
 
 #[cfg(test)]
@@ -404,14 +525,7 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
             if c.metadata_only {
                 continue;
             }
-            if !compiled.is_valid(&Value::Object(c.arguments.clone())) {
-                return Err(FailureDetail::for_tool(
-                    "INVALID_ARGUMENTS",
-                    &c.tool,
-                    "arguments",
-                    Vec::new(),
-                ));
-            }
+            FailureDetail::invalid_arguments(&c.tool, &compiled, &c.arguments, &input)?;
             validators.push((
                 c.output_schema
                     .as_ref()
@@ -442,14 +556,7 @@ async fn probe_detailed(path: &Path, suite: &Suite, env: &[String]) -> Result<()
             let compiled = get_validator(&input).map_err(|code| {
                 FailureDetail::for_tool(code, &c.tool, "input_schema", Vec::new())
             })?;
-            if !compiled.is_valid(&Value::Object(c.arguments.clone())) {
-                return Err(FailureDetail::for_tool(
-                    "INVALID_ARGUMENTS",
-                    &c.tool,
-                    "arguments",
-                    Vec::new(),
-                ));
-            }
+            FailureDetail::invalid_arguments(&c.tool, &compiled, &c.arguments, &input)?;
             validators.push((
                 c.output_schema
                     .as_ref()
@@ -581,6 +688,9 @@ pub async fn check(
             obj.insert("revision".into(), json!(REV));
             obj.insert("ok".into(), json!(false));
             obj.insert("code".into(), json!(fail.code));
+            if let Some(message) = fail.message {
+                obj.insert("message".into(), json!(message));
+            }
             if let Some(tool) = fail.tool {
                 obj.insert("failed_tool".into(), json!(tool));
             }
@@ -723,7 +833,7 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     };
     let mut stdin = child.stdin.take().expect("stdin");
     let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
-    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"joons-developer","version":"261218"}}});
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"joons-developer","version":"261230"}}});
     let _ = stdin.write_all(format!("{init}\n").as_bytes()).await;
     if !initialized(&mut lines).await {
         let _ = child.kill().await;
@@ -735,10 +845,17 @@ pub async fn serena_probe(project: Option<std::path::PathBuf>) -> Value {
     let collected =
         collect_serena_tools(&mut stdin, &mut lines, std::time::Duration::from_secs(30)).await;
     let _ = child.kill().await;
+    serena_reply(collected, project)
+}
+
+fn serena_reply(
+    collected: std::result::Result<(Vec<Value>, usize, bool, Option<String>), String>,
+    project: Option<std::path::PathBuf>,
+) -> Value {
     match collected {
         Ok((tools, pages, truncated, next_cursor)) => {
             let mut out = json!({
-                "ok": !tools.is_empty(),
+                "ok": true,
                 "program": "serena",
                 "license": "GPL-3.0",
                 "context": "ide-assistant",
@@ -828,6 +945,44 @@ mod tests {
         assert_eq!(pages2, 2);
         assert!(truncated2);
         assert_eq!(next2.as_deref(), Some("same"));
+    }
+
+    async fn serena_probe_from(page: &str) -> Value {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(page.as_bytes()).lines();
+        let collected = collect_serena_tools(
+            &mut Vec::new(),
+            &mut lines,
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+        serena_reply(collected, None)
+    }
+
+    #[tokio::test]
+    async fn serena_empty_tools_list_is_ok() {
+        let out = serena_probe_from(r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#).await;
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["tool_count"], json!(0));
+        assert_eq!(out["tools"], json!([]));
+        assert!(out.get("error").is_none());
+    }
+
+    #[tokio::test]
+    async fn serena_missing_tools_array_is_error() {
+        let out = serena_probe_from(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#).await;
+        assert_eq!(out["ok"], json!(false));
+        assert!(out["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn serena_server_error_is_error() {
+        let out = serena_probe_from(
+            r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"boom"}}"#,
+        )
+        .await;
+        assert_eq!(out["ok"], json!(false));
+        assert!(out["error"].is_string());
     }
 
     #[test]
@@ -987,8 +1142,47 @@ fn only_known_topics_succeed() {
     for term in ["ok:true", "exit_code:0", "null", "probe"] {
         assert!(text.contains(term), "{term}");
     }
+    for term in ["underscore", "developer_info", "developer_guide"] {
+        assert!(text.contains(term), "{term}");
+    }
     assert_eq!(guide(Some("unknown"))["ok"], false);
 }
+#[tokio::test]
+async fn blank_cwd_is_rejected_as_invalid_arguments() {
+    for cwd in ["", "   ", "\t\n"] {
+        let r = run_external("deny", "cargo", &["deny"], &[], Some(cwd)).await;
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["phase"], "cwd");
+        assert_eq!(r["error_code"], "INVALID_ARGUMENTS");
+        assert_eq!(r["field"], "cwd");
+        assert_eq!(
+            r["message"],
+            "working directory must not be empty or whitespace"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cwd_error_path_is_bounded_for_long_paths() {
+    for n in [500usize, 4005] {
+        let long = "x".repeat(n);
+        let r = run_external("deny", "cargo", &["deny"], &[], Some(&long)).await;
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["phase"], "cwd");
+        assert_eq!(r["error_code"], "INVALID_ARGUMENTS");
+        assert_eq!(r["field"], "cwd");
+        assert_eq!(
+            r["message"],
+            "working directory must point to an existing directory"
+        );
+        let error = r["error"].as_str().unwrap();
+        assert!(!error.contains(&long));
+        assert!(error.contains("..."));
+        assert!(error.contains(&format!("{n} chars")));
+        assert!(error.chars().count() <= 200);
+    }
+}
+
 #[tokio::test]
 async fn initialization_requires_success_with_matching_id() {
     use tokio::io::AsyncBufReadExt;

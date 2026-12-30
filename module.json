@@ -1,7 +1,7 @@
 {
   "product": "JOONS 3.0",
-  "module": "JOONS Developer 261218",
-  "revision": "261218",
+  "module": "JOONS Developer 261230",
+  "revision": "261230",
   "transport": "stdio",
   "executable": "joons-developer",
   "args": [
@@ -26,7 +26,7 @@
     {
       "id": "developer.check",
       "category": "Development/MCP",
-      "description": "Check the bundled example tool, schema and result."
+      "description": "Run the bundled example MCP contract check (tool, schema, result). Does not check installed external programs."
     },
     {
       "id": "developer.serena",
@@ -187,6 +187,23 @@
       "id": "developer.deny",
       "category": "Development/Quality",
       "description": "Check dependency licenses and advisories with cargo-deny. Project sources are read-only, though upstream cargo-deny check may download advisory DBs or update caches unless offline flags are passed."
+    },
+    {
+      "id": "developer.mergiraf_solve",
+      "category": "Development/Code",
+      "description": "Run Mergiraf solve on one conflicted file. Writes the file in place; approval required.",
+      "metadata_only": true,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "path": { "description": "Path to the conflicted file.", "type": "string" },
+          "cwd": { "default": null, "description": "Working directory for the program.", "type": ["string", "null"] },
+          "keep_backup": { "default": false, "description": "Keep an .orig backup of the conflicted file.", "type": "boolean" }
+        },
+        "required": ["path"],
+        "type": "object"
+      }
     }
   ],
   "schema_version": 1,

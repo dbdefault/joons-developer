@@ -292,6 +292,22 @@
       }
     },
     {
+      "tool": "developer.mergiraf_solve",
+      "metadata_only": true,
+      "arguments": {},
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "path": { "description": "Path to the conflicted file.", "type": "string" },
+          "cwd": { "default": null, "description": "Working directory for the program.", "type": ["string", "null"] },
+          "keep_backup": { "default": false, "description": "Keep an .orig backup of the conflicted file.", "type": "boolean" }
+        },
+        "required": ["path"],
+        "type": "object"
+      }
+    },
+    {
       "tool": "developer.deny",
       "arguments": {},
       "output_schema": {

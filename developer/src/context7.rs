@@ -144,6 +144,7 @@ pub async fn call(request: Request) -> CallToolResult {
             "code": "INVALID_ARGUMENTS",
             "stage": "validate",
             "missing_fields": missing,
+            "message": format!("{} must be non-empty strings", missing.join(", ")),
             "error": format!("missing required field(s): {}", missing.join(", "))
         }));
     }
@@ -379,6 +380,10 @@ mod tests {
         let sc = both.structured_content.as_ref().unwrap();
         assert_eq!(sc["code"], "INVALID_ARGUMENTS");
         assert_eq!(sc["missing_fields"], json!(["libraryName", "query"]));
+        assert_eq!(
+            sc["message"],
+            "libraryName, query must be non-empty strings"
+        );
         assert!(sc.get("note").is_none());
 
         let only_name = call(Request::Resolve(ResolveArgs {

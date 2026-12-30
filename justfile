@@ -1,4 +1,4 @@
-# JOONS Developer 261218 — local development only
+# JOONS Developer 261230 — local development only
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 suffix := if os() == "windows" { ".exe" } else { "" }
 dev := "./target/release/joons-developer" + suffix
@@ -26,7 +26,7 @@ inspect:
 
 package: build
     {{dev}} check
-    tar -czf joons-developer-261218-{{os()}}-{{arch()}}.tar.gz LICENSE README.md module.json contract.json -C target/release joons-developer{{suffix}} example{{suffix}}
+    tar -czf joons-developer-261230-{{os()}}-{{arch()}}.tar.gz LICENSE README.md module.json contract.json -C target/release joons-developer{{suffix}} example{{suffix}}
 
 ci: build check
     cargo test --locked --workspace

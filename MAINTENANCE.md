@@ -1,6 +1,6 @@
 # JOONS Developer maintainer manual
 
-This manual describes source revision 261218. Start with [AGENTS.md](AGENTS.md) and the [README](README.md); commands below are maintenance examples, not evidence that any check has run. Never commit credentials, real user paths or generated outputs. Only maintainers publish.
+This manual describes source revision 261230. Start with [AGENTS.md](AGENTS.md) and the [README](README.md); commands below are maintenance examples, not evidence that any check has run. Never commit credentials, real user paths or generated outputs. Only maintainers publish.
 
 ## Architecture and boundaries
 
@@ -44,7 +44,7 @@ Environment is cleared; on Windows the probe supplies `SystemRoot` when availabl
 
 ## Versions, upgrades and checks
 
-The embedded revision is `261218`; the suite schema is version 1. Older Developer and Release checkers reject extended mixed contracts, so upgrade both to compatible builds before relying on metadata-only entries. Release's default empty-object smoke probe is narrower than Developer's argument and result checks; neither proves live OAuth or activation.
+The embedded revision is `261230`; the suite schema is version 1. Older Developer and Release checkers reject extended mixed contracts, so upgrade both to compatible builds before relying on metadata-only entries. Release's default empty-object smoke probe is narrower than Developer's argument and result checks; neither proves live OAuth or activation.
 
 For an actual code repair follow [AGENTS.md](AGENTS.md): reproduce, inspect the failing path, state a root-cause hypothesis, repair and rerun the reproduction and affected tests. Its contributor checks include `cargo fmt --all --check`, `cargo test --workspace --locked`, `cargo build --workspace --release --locked` and the bundled check; template changes additionally require a generated project outside the repository and its contract check. Review schema changes explicitly. On an incompatible upgrade, preserve the previous trusted binaries and matching contracts and return to that matched set rather than silently weakening checks. Report exact revision, platform, commands, results and anything not verified.
 
@@ -72,7 +72,7 @@ The wrapper implementation `spec`, `run_tool` and `run_external` selects the pro
 
 ## Exact CLI reference
 
-Run `joons-developer --help` on the actual binary for the installed parser version. Revision 261218 defines:
+Run `joons-developer --help` on the actual binary for the installed parser version. Revision 261230 defines:
 
 ```text
 joons-developer doctor
@@ -124,7 +124,7 @@ The following are source-derived expectations, not a recorded execution. With th
 {"tool":"sample.read","arguments":{"key":"demo"},"expected":{"key":"demo","value":"JOONS 3.0"}}
 ```
 
-The actual contract also pins the complete input schema: object, required string `key`, no additional properties. `Sample::read` in [example/src/main.rs](example/src/main.rs) returns structured content `{"key":"demo","value":"JOONS 3.0"}` for this input. `check` should report `{"module":"JOONS Developer 261218","revision":"261218","ok":true,"code":"OK"}` and exit 0. For `{"key":"other"}`, the example instead returns structured error `{"code":"NOT_FOUND"}`; the checker would report `TOOL_ERROR`, not a successful negative-test assertion.
+The actual contract also pins the complete input schema: object, required string `key`, no additional properties. `Sample::read` in [example/src/main.rs](example/src/main.rs) returns structured content `{"key":"demo","value":"JOONS 3.0"}` for this input. `check` should report `{"module":"JOONS Developer 261230","revision":"261230","ok":true,"code":"OK"}` and exit 0. For `{"key":"other"}`, the example instead returns structured error `{"code":"NOT_FOUND"}`; the checker would report `TOOL_ERROR`, not a successful negative-test assertion.
 
 Suppose a reviewed synthetic fixture accidentally expects `{"key":"demo","value":"changed"}`. Evidence is `RESULT_CHANGED` with exit 1. Trace `probe` in [developer/src/lib.rs](developer/src/lib.rs): it compares the returned structured JSON to `expected` after the call. Compare `Sample::read` and the intended contract; if the fixture is wrong, repair its expected value, not the server. Regression: with authorization rerun the exact trusted check, then the affected locked tests; confirm `OK`, and retain a negative test proving an incorrect expected result still fails. If the intended API really changed, review and update the implementation and consumers rather than automatically accepting observed output.
 
